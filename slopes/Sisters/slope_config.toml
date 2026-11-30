@@ -166,6 +166,20 @@ publish_root = "/home/www/html/ron/runout_forecast"  # -> forecasts/Sisters/<dat
 lock_file    = "/home/avachain/work/runout/.runout.lock"   # one for every slope: 4 sims at most
 priority     = 1      # runout queue: every T_0 first, then by this (Sisters 1, Professor 2, Widow 3)
 
+
+# ---------------------------------------------------------------------------
+# [survey_producer] — where this path's surveys come from (survey_producer.py,
+# slopes/survey_producer.toml). s3_site is the site token in the S3 flight folder
+# (raw/<YYMMDD>_<site>_<sz|full>_rtk/). flight_group: Sisters is its own flight.
+# ---------------------------------------------------------------------------
+[survey_producer]
+s3_site      = "sisters"
+flight_group = "sisters"
+# Fixed structures (GazEx shelters, exploders) for the DSM shift check; positions
+# and heights from the GCP-controlled 9/22 ODM DSM (uas_work, 2026-11-27).
+structures_csv = "/home/avachain/data/static/Sisters/structures/structures.csv"
+structures_ref = "/home/avachain/data/static/Sisters/structures/structures_ref_dsm.tif"
+
 [alerts]
 email = []
 

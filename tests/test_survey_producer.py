@@ -1,0 +1,608 @@
+"""
+tests/test_survey_producer.py — the ODM survey producer (survey_producer.py).
+
+Pins the upload-complete rule (Ron, 2026-11-30: quiet period + one MRK per
+segment with a line per photo; the 261129_widow_sz case), the poll state
+machine, the RAW snow-height difference (negatives kept, the DEM's grid, ODM's
+32613 label read as 6342 with no transform) and the delivery contract
+(QA gate, oldest-first, TIF before READY, nothing half-written).
+"""
+from __future__ import annotations
+
+import datetime as dt
+import os
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import rasterio
+from pyproj import Transformer
+from rasterio.transform import from_origin
+
+REPO = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO / "src" / "avachain"))
+
+import survey_producer as sp                    # noqa: E402
+
+UTC = dt.timezone.utc
+T0 = dt.datetime(2026, 11, 29, 16, 0, tzinfo=UTC)
+
+
+def _names(start: str, n: int, step_s=2, seq0=1):
+    t = dt.datetime.strptime(start, "%Y%m%d%H%M%S")
+    return [f"DJI_{(t + dt.timedelta(seconds=i * step_s)).strftime('%Y%m%d%H%M%S')}_{seq0 + i:04d}_V.JPG"
+            for i in range(n)]
+
+
+def _widow_like():
+    """261129_widow_sz: 348 photos from 13:48 with their MRK, then 82 from 14:00 without."""
+    seg1 = _names("20261129134826", 348, step_s=1)
+    seg2 = _names("20261129140044", 82, step_s=2)
+    gnss = ["DJI_20261129134826_0002_D.MRK", "DJI_20261129134826_0002_D.OBS",
+            "DJI_20261129134826_0002_D.NAV", "ppk_file_name.pbk"]
+    return seg1 + seg2 + gnss
+
+
+# --------- Completeness ---------
+
+def test_segments_split_on_gap_and_counter_restart():
+    names = _names("20261129134826", 10) + _names("20261129134900", 5, seq0=1)  # 14 s gap, counter restarts
+    segs = sp.segments(names, gap_s=180)
+    assert [len(s["photos"]) for s in segs] == [10, 5]
+    names = _names("20261129134826", 10) + _names("20261129135500", 5, seq0=11)  # 6 min gap
+    assert [len(s["photos"]) for s in sp.segments(names, gap_s=180)] == [10, 5]
+
+
+def test_widow_case_second_segment_without_mrk_is_incomplete():
+    names = _widow_like()
+    comp = sp.completeness(names, {"DJI_20261129134826_0002_D.MRK": 348})
+    assert not comp["ok"]
+    assert [s["n_photos"] for s in comp["segments"]] == [348, 82]
+    assert len(comp["problems"]) == 1 and "82 photos" in comp["problems"][0] and "no MRK" in comp["problems"][0]
+
+
+def test_complete_flight_and_line_mismatch():
+    names = _names("20261129133527", 473) + ["DJI_20261129133527_0002_D.MRK", "DJI_20261129133527_0002_D.OBS"]
+    assert sp.completeness(names, {"DJI_20261129133527_0002_D.MRK": 473})["ok"]
+    bad = sp.completeness(names, {"DJI_20261129133527_0002_D.MRK": 400})
+    assert not bad["ok"] and "400 lines for 473 photos" in bad["problems"][0]
+    no_obs = sp.completeness(names[:-1], {"DJI_20261129133527_0002_D.MRK": 473})
+    assert not no_obs["ok"] and ".OBS missing" in no_obs["problems"][0]
+
+
+# --------- Poll state machine ---------
+
+def _cfg(tmp_path, slopes=None):
+    return {"s3": {"bucket": "b", "raw_prefix": "avachain/raw", "region": "us-west-2"},
+            "poll": {"quiet_minutes": 20, "segment_gap_s": 180, "first_date": "2026-11-20"},
+            "paths": {"work_dir": str(tmp_path / "work")},
+            "slopes": slopes or {"Widow": {"toml": tmp_path / "w.toml", "site": "widow", "group": "profwidow"},
+                                 "Professor_PTC": {"toml": tmp_path / "p.toml", "site": "professor",
+                                                   "group": "profwidow"}}}
+
+
+@pytest.fixture
+def alerts(monkeypatch):
+    sent = []
+    monkeypatch.setattr(sp, "_alert", lambda cfg, site, subj, body: sent.append(subj))
+    return sent
+
+
+def _listing(names):
+    return {n: 100 for n in names}
+
+
+def test_poll_waits_quiet_then_one_more_period_then_downloads_with_gaps(tmp_path, alerts, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(sp, "fetch_mrks", lambda c, f, l: {"DJI_20261129134826_0002_D.MRK": 348})
+    got = []
+    monkeypatch.setattr(sp, "download", lambda c, f, l: got.append(f))
+    lst = _listing(_widow_like())
+    f = "261129_widow_sz_rtk"
+    st = sp.poll_folder(cfg, f, lst, T0)
+    assert st["status"] == "uploading"
+    st = sp.poll_folder(cfg, f, lst, T0 + dt.timedelta(minutes=10))          # not quiet long enough
+    assert st["status"] == "uploading" and "completeness" not in st
+    st = sp.poll_folder(cfg, f, lst, T0 + dt.timedelta(minutes=20))          # quiet, but incomplete
+    assert st["status"] == "uploading" and st["incomplete_since"] and not got and not alerts
+    st = sp.poll_folder(cfg, f, lst, T0 + dt.timedelta(minutes=30))          # second period not over
+    assert st["status"] == "uploading" and not got
+    st = sp.poll_folder(cfg, f, lst, T0 + dt.timedelta(minutes=40))          # give up waiting
+    assert st["status"] == "downloaded" and got == [f]
+    assert st["gaps"] and "no MRK" in st["gaps"][0]
+    assert len(alerts) == 1 and "incomplete" in alerts[0]
+
+
+def test_new_objects_restart_the_quiet_clock(tmp_path, alerts, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(sp, "fetch_mrks", lambda c, f, l: {"DJI_20261129133527_0002_D.MRK": 10})
+    monkeypatch.setattr(sp, "download", lambda c, f, l: None)
+    names = _names("20261129133527", 10) + ["DJI_20261129133527_0002_D.MRK", "DJI_20261129133527_0002_D.OBS"]
+    f = "261129_professor_sz_rtk"
+    sp.poll_folder(cfg, f, _listing(names[:5]), T0)
+    st = sp.poll_folder(cfg, f, _listing(names), T0 + dt.timedelta(minutes=19))
+    assert st["last_change"] == sp._iso(T0 + dt.timedelta(minutes=19))
+    st = sp.poll_folder(cfg, f, _listing(names), T0 + dt.timedelta(minutes=30))
+    assert st["status"] == "uploading"
+    st = sp.poll_folder(cfg, f, _listing(names), T0 + dt.timedelta(minutes=39))
+    assert st["status"] == "downloaded" and "gaps" not in st and not alerts
+
+
+def test_change_after_download_alerts_and_refetches_only_if_undelivered(tmp_path, alerts, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(sp, "fetch_mrks", lambda c, f, l: {"DJI_20261129133527_0002_D.MRK": 10})
+    monkeypatch.setattr(sp, "download", lambda c, f, l: None)
+    names = _names("20261129133527", 10) + ["DJI_20261129133527_0002_D.MRK", "DJI_20261129133527_0002_D.OBS"]
+    f = "261129_professor_sz_rtk"
+    sp.poll_folder(cfg, f, _listing(names), T0)
+    assert sp.poll_folder(cfg, f, _listing(names), T0 + dt.timedelta(minutes=20))["status"] == "downloaded"
+    more = names + ["DJI_20261129140044_0001_V.JPG"]
+    st = sp.poll_folder(cfg, f, _listing(more), T0 + dt.timedelta(minutes=30))
+    assert st["status"] == "uploading" and len(alerts) == 1
+    # delivered: alert, but the state stays put
+    sp.poll_folder(cfg, f, _listing(more), T0 + dt.timedelta(minutes=60))
+    st = sp.read_state(cfg, f)
+    st["delivered"] = "x"
+    st["status"] = "downloaded"
+    sp.write_state(cfg, f, st)
+    st = sp.poll_folder(cfg, f, _listing(more + ["late.txt"]), T0 + dt.timedelta(minutes=70))
+    assert st["status"] == "downloaded" and len(alerts) == 2 and "changed after download" in alerts[1]
+
+
+def test_unknown_site_and_ground_flights_are_ignored(tmp_path, alerts):
+    cfg = _cfg(tmp_path)
+    assert sp.poll_folder(cfg, "261018_widow_full_rtk", {"a.JPG": 1}, T0)["status"] == "ignored"
+    assert sp.poll_folder(cfg, "261129_bethel_sz_rtk", {"a.JPG": 1}, T0)["status"] == "ignored"
+    assert sp.poll_folder(cfg, "notes", {"a.txt": 1}, T0)["status"] == "ignored"
+
+
+# --------- Raw difference ---------
+
+X0, Y0 = 424500.0, 4389200.0
+
+
+def _raster(path, arr, x0, y0, res, crs="EPSG:6342", nodata=-10000.0):
+    with rasterio.open(path, "w", driver="GTiff", height=arr.shape[0], width=arr.shape[1], count=1,
+                       dtype="float32", crs=crs, nodata=nodata, transform=from_origin(x0, y0, res, res)) as d:
+        d.write(np.where(np.isnan(arr), nodata, arr).astype("float32"), 1)
+    return path
+
+
+def _planes(tmp_path, n=200, res=0.5, dsm_crs="EPSG:326" + "13"):   # ODM's label
+    """DEM: a 2 % ramp. DSM: the same ramp + 1 m, 3 cm-offset grid, labelled 32613 as ODM does,
+    one corner 0.4 m BELOW the ground (a negative that must survive) and a hole."""
+    yy, xx = np.mgrid[0:n, 0:n]
+    dem = (3600 + 0.02 * xx * res).astype("float32")
+    _raster(tmp_path / "dem.tif", dem, X0, Y0, res)
+    m = n - 40
+    x0, y0 = X0 + 5.03, Y0 - 5.03
+    ys, xs = np.mgrid[0:m, 0:m]
+    dsm = (3600 + 0.02 * (xs * res + 5.03 + res / 2 - res / 2) + 1.0).astype("float32")
+    dsm[:20, :20] -= 1.4
+    dsm[60:70, 60:70] = np.nan
+    _raster(tmp_path / "dsm.tif", dsm, x0, y0, res, crs=dsm_crs, nodata=-9999.0)
+    return tmp_path / "dem.tif", tmp_path / "dsm.tif"
+
+
+def test_raw_difference_keeps_negatives_and_uses_dem_grid(tmp_path):
+    dem, dsm = _planes(tmp_path)
+    st = sp.raw_difference(dsm, dem, tmp_path / "hs.tif", strip_rows=37)   # odd strips: seams must not show
+    with rasterio.open(tmp_path / "hs.tif") as h, rasterio.open(dem) as d:
+        assert h.crs.to_epsg() == 6342
+        assert h.res == d.res
+        # on the DEM's grid: origin offset is a whole number of DEM cells
+        assert ((h.transform.c - d.transform.c) / d.res[0]) % 1 == pytest.approx(0, abs=1e-6)
+        a = h.read(1, masked=True)
+        assert "ellipsoidal" in h.tags()["VERTICAL_REFERENCE"]
+    v = a.compressed()
+    core = a[25:-25, 25:-25].compressed()
+    assert np.median(core) == pytest.approx(1.0, abs=0.02)
+    assert (v < -0.3).sum() > 200                  # the corner below ground is kept, not clamped
+    assert a.mask.any()                            # the hole stays nodata, nothing filled
+    assert st["negative_fraction"] > 0 and st["p50_m"] == pytest.approx(1.0, abs=0.05)
+
+
+def test_raw_difference_refuses_a_foreign_crs(tmp_path):
+    dem, dsm = _planes(tmp_path, dsm_crs="EPSG:4326")
+    with pytest.raises(ValueError, match="not a UTM zone 13N"):
+        sp.raw_difference(dsm, dem, tmp_path / "hs.tif")
+
+
+# --------- Deliver ---------
+
+def _kml(path, x0, y0, x1, y1):
+    t = Transformer.from_crs("EPSG:6342", "EPSG:4326", always_xy=True)
+    pts = [t.transform(x, y) for x, y in ((x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0))]
+    coords = " ".join(f"{lon},{lat},0" for lon, lat in pts)
+    path.write_text('<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2">'
+                    f"<Placemark><Polygon><outerBoundaryIs><LinearRing><coordinates>{coords}"
+                    "</coordinates></LinearRing></outerBoundaryIs></Polygon></Placemark></kml>")
+    return path
+
+
+def _deliver_setup(tmp_path, qa_status="pass"):
+    dem, dsm = _planes(tmp_path)
+    slopes = {}
+    for name, site in (("Professor_PTC", "professor"), ("Widow", "widow")):
+        d = tmp_path / name
+        d.mkdir()
+        kml = _kml(d / "b.kml", X0 + 10, Y0 - 10, X0 + 80, Y0 - 80)
+        toml = d / "slope_config.toml"
+        toml.write_text(f'[slope]\nname = "{name}"\n\n[paths]\nproject_dir = "{tmp_path}"\n'
+                        f'survey_dir = "{d / "surveys"}"\ndem = "{dem}"\nboundary_kml = "{kml}"\n'
+                        f'output_dir = "{d / "out"}"\nslope_dir = "{d / "work"}"\n\n[surveys]\nmarkers = true\n')
+        slopes[name] = {"toml": toml, "site": site, "group": "profwidow"}
+    qa = tmp_path / "qa.json"
+    qa.write_text(json.dumps({"status": qa_status, "flight_id": "profwidow/20261129_1335",
+                              "final_dsm": str(dsm), "shift_applied": {"source": "gnss", "enu_m": [0, 0, 0]},
+                              "checks": [{"name": "images_aligned_ratio", "pass": True},
+                                         {"name": "gnss_shift_iqr_up_m", "pass": qa_status == "pass"},
+                                         {"name": "structure_residual_up_m", "pass": True},
+                                         {"name": "structure_residual_horizontal_m", "pass": True},
+                                         {"name": "negative_fraction", "pass": False}]}))
+    return _cfg(tmp_path, slopes), dsm, qa
+
+
+D = dt.date(2026, 11, 29)
+
+
+def test_deliver_writes_tif_then_ready_for_every_path(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0
+    for name in ("Professor_PTC", "Widow"):
+        sd = tmp_path / name / "surveys"
+        tif, ready = sd / f"261129_{name}_snowHeight.tif", sd / f"261129_{name}_snowHeight.READY"
+        assert tif.exists() and ready.exists()
+        body = json.loads(ready.read_text())
+        assert body["tif_sha256"] == sp.sha256(tif)
+        assert body["qa"]["status"] == "pass" and body["survey_check"]["result"] == "PASS"
+        assert body["path"] == name and body["forced_on_hold"] is None
+        assert not list(sd.glob(".*partial"))
+        # the chain sees it as a READY survey
+        import survey_markers as sm
+        from config import ProjectConfig
+        assert [d for d, _ in sm.survey_tifs(ProjectConfig.from_toml(cfg["slopes"][name]["toml"]))] == [D]
+
+
+def test_deliver_refuses_on_qa_hold_unless_forced(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path, qa_status="hold")
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 5
+    assert not list((tmp_path / "Widow").glob("surveys/*"))
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa, force_hold="shallow snow over talus, checked by Ron") == 0
+    body = json.loads((tmp_path / "Widow/surveys/261129_Widow_snowHeight.READY").read_text())
+    assert body["forced_on_hold"].startswith("shallow snow")
+    assert body["qa"]["failed_dsm_checks"] == ["gnss_shift_iqr_up_m"]
+
+
+def test_dem_dependent_checks_do_not_gate_a_combined_job(tmp_path):
+    """qa.json's negative_fraction was taken against Professor's DEM only: it is
+    reported, but the per-path gate is survey_check on the raw difference."""
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    q = json.loads(qa.read_text())
+    q["status"] = "hold"                  # held on negative_fraction alone
+    qa.write_text(json.dumps(q))
+    assert sp.deliver(cfg, D, "profwidow", None, qa) == 0      # --dsm from final_dsm
+    body = json.loads((tmp_path / "Widow/surveys/261129_Widow_snowHeight.READY").read_text())
+    assert body["dsm"] == str(dsm) and body["qa"]["failed_checks"] == ["negative_fraction"]
+
+
+def test_deliver_refuses_out_of_order_for_the_whole_group(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    sd = tmp_path / "Widow" / "surveys"
+    sd.mkdir(parents=True)
+    (sd / "261201_Widow_snowHeight.tif").write_bytes(b"x")
+    (sd / "261201_Widow_snowHeight.DONE").write_text("{}")
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 2
+    # nothing delivered to Professor either: a group goes together
+    assert not (tmp_path / "Professor_PTC" / "surveys").exists() or \
+        not list((tmp_path / "Professor_PTC" / "surveys").glob("*_snowHeight.*"))
+
+
+def test_deliver_refuses_a_second_survey_for_the_same_date(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 2
+
+
+def test_load_config_reads_the_repo_producer_toml():
+    cfg = sp.load_config(REPO / "slopes" / "survey_producer.toml")
+    assert {n: s["site"] for n, s in cfg["slopes"].items()} == \
+        {"Professor_PTC": "professor", "Widow": "widow", "Sisters": "sisters"}
+    assert sp.group_slopes(cfg, "profwidow") == ["Professor_PTC", "Widow"]
+    assert sp.group_slopes(cfg, "sisters") == ["Sisters"]
+
+
+def test_first_sight_counts_quiet_from_the_newest_s3_object(tmp_path, alerts, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(sp, "fetch_mrks", lambda c, f, l: {"DJI_20261129133527_0002_D.MRK": 10})
+    monkeypatch.setattr(sp, "download", lambda c, f, l: None)
+    names = _names("20261129133527", 10) + ["DJI_20261129133527_0002_D.MRK", "DJI_20261129133527_0002_D.OBS"]
+    st = sp.poll_folder(cfg, "261129_professor_sz_rtk", _listing(names), T0,
+                        latest=T0 - dt.timedelta(hours=3))
+    assert st["status"] == "downloaded"
+    st = sp.poll_folder(cfg, "261130_professor_sz_rtk", _listing(names), T0,
+                        latest=T0 - dt.timedelta(minutes=5))          # still arriving
+    assert st["status"] == "uploading"
+
+
+def test_upload_done_object_skips_the_quiet_wait_but_not_the_check(tmp_path, alerts, monkeypatch):
+    cfg = _cfg(tmp_path)
+    monkeypatch.setattr(sp, "fetch_mrks", lambda c, f, l: {"DJI_20261129133527_0002_D.MRK": 10})
+    monkeypatch.setattr(sp, "download", lambda c, f, l: None)
+    names = _names("20261129133527", 10) + ["DJI_20261129133527_0002_D.MRK", "DJI_20261129133527_0002_D.OBS"]
+    assert sp.poll_folder(cfg, "261129_professor_sz_rtk", _listing(names + [sp.UPLOAD_DONE]),
+                          T0)["status"] == "downloaded"
+    st = sp.poll_folder(cfg, "261129_widow_sz_rtk", _listing(names[:5] + names[10:] + [sp.UPLOAD_DONE]), T0)
+    assert st["status"] == "uploading" and "incomplete_since" in st          # MRK 10 lines, 5 photos
+
+
+# --------- Process: group selection ---------
+
+def _pcfg(tmp_path):
+    slopes = {"Professor_PTC": {"toml": tmp_path / "p.toml", "site": "professor", "group": "profwidow"},
+              "Widow": {"toml": tmp_path / "w.toml", "site": "widow", "group": "profwidow"},
+              "Sisters": {"toml": tmp_path / "s.toml", "site": "sisters", "group": "sisters"}}
+    cfg = _cfg(tmp_path, slopes)
+    cfg["process"] = {"group_wait_minutes": 60}
+    return cfg
+
+
+def _flight(cfg, folder, status="downloaded", at=T0 - dt.timedelta(hours=2)):
+    date, site = folder[:6], folder.split("_")[1]
+    st = {"folder": folder, "status": status, "site": site,
+          "date": dt.datetime.strptime(date, "%y%m%d").date().isoformat(),
+          "downloaded_at": sp._iso(at)}
+    sp.write_state(cfg, folder, st)
+
+
+def test_groups_combine_sites_and_wait_for_every_member(tmp_path):
+    cfg = _pcfg(tmp_path)
+    _flight(cfg, "261129_professor_sz_rtk")
+    _flight(cfg, "261129_widow_sz_rtk", status="uploading")
+    g, why = sp.next_group(cfg, T0)
+    assert g is None and "261129_widow_sz_rtk" in why
+    _flight(cfg, "261129_widow_sz_rtk", at=T0 - dt.timedelta(minutes=30))
+    g, why = sp.next_group(cfg, T0)
+    assert g is None and "after the last download" in why
+    g, _ = sp.next_group(cfg, T0 + dt.timedelta(minutes=31))
+    assert g["id"] == "261129_profwidow" and g["flights"] == ["261129_professor_sz_rtk", "261129_widow_sz_rtk"]
+
+
+def test_order_blocks_per_path_not_across_paths(tmp_path):
+    cfg = _pcfg(tmp_path)
+    _flight(cfg, "261129_professor_sz_rtk")
+    _flight(cfg, "261129_widow_sz_rtk", status="uploading")       # Prof+Widow not ready
+    _flight(cfg, "261129_sisters_sz_rtk")
+    _flight(cfg, "261201_professor_sz_rtk")
+    _flight(cfg, "261201_widow_sz_rtk")
+    g, _ = sp.next_group(cfg, T0)
+    assert g["id"] == "261129_sisters"                            # no path in common: goes ahead
+    sp.write_group(cfg, "261129_sisters", {**g, "status": "delivered"})
+    g, why = sp.next_group(cfg, T0)
+    assert g is None and "older survey" in why                    # 261201 waits for 261129 profwidow
+
+
+def test_hold_blocks_newer_until_resolved_and_one_job_at_a_time(tmp_path):
+    cfg = _pcfg(tmp_path)
+    _flight(cfg, "261129_sisters_sz_rtk")
+    _flight(cfg, "261201_sisters_sz_rtk")
+    sp.write_group(cfg, "261129_sisters", {"id": "261129_sisters", "status": "hold", "flights": []})
+    g, why = sp.next_group(cfg, T0)
+    assert g is None and "hold" in why
+    assert sp.resolve(cfg, "261129_sisters", skip="GNSS bad on 11/29, Ron") == 0
+    g, _ = sp.next_group(cfg, T0)
+    assert g["id"] == "261201_sisters"
+    sp.write_group(cfg, "261201_sisters", {**g, "status": "processing", "pid": os.getpid()})
+    _flight(cfg, "261129_professor_sz_rtk")
+    assert sp.next_group(cfg, T0)[0] is None                      # one ODM job on the host
+
+
+def test_a_dead_runner_becomes_failed_and_alerts(tmp_path, alerts):
+    cfg = _pcfg(tmp_path)
+    _flight(cfg, "261129_sisters_sz_rtk")
+    sp.write_group(cfg, "261129_sisters", {"id": "261129_sisters", "group": "sisters", "status": "processing",
+                                           "pid": 2 ** 22 + 12345, "flights": []})
+    g, why = sp.next_group(cfg, T0)
+    assert g is None and "failed" in why and alerts and "died" in alerts[0]
+
+
+@pytest.mark.parametrize("hhmm, night", [("20:59", False), ("21:00", True), ("02:00", True),
+                                         ("04:59", True), ("05:00", False), ("14:00", False)])
+def test_night_window_is_local_time(tmp_path, hhmm, night):
+    from zoneinfo import ZoneInfo
+    cfg = _pcfg(tmp_path)
+    t = dt.datetime.combine(dt.date(2026, 11, 30), dt.time.fromisoformat(hhmm),
+                            tzinfo=ZoneInfo("America/Denver"))
+    assert sp._in_night(cfg, t.astimezone(UTC)) is night
+
+
+def test_process_flight_command(tmp_path):
+    cfg = sp.load_config(REPO / "slopes" / "survey_producer.toml")
+    g = {"id": "261129_sisters", "date": "2026-11-29", "group": "sisters", "flights": ["x"]}
+    inp = {"flight": Path("/f"), "ground": Path("/g.vrt"), "polygon": Path("/p.geojson"),
+           "structures": cfg["slopes"]["Sisters"]["structures"]}
+    cmd = sp.process_flight_cmd(cfg, g, inp, Path("/w"))
+    s = " ".join(cmd)
+    assert "--select b --select-set min_views=12 min_directions=3" in s
+    assert "--snow-off /g.vrt --polygon /p.geojson --no-gcps --no-upload" in s
+    assert "--structures /home/avachain/data/static/Sisters/structures/structures.csv" in s
+    assert "--flight-id sisters/20261129" in s
+    inp["structures"] = None
+    assert "--no-structures" in sp.process_flight_cmd(cfg, g, inp, Path("/w"))
+
+
+def test_run_group_end_to_end_with_a_stand_in_process_flight(tmp_path, alerts):
+    """build_inputs (symlinks, ground VRT, path polygons) -> process_flight -> deliver."""
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    uas = tmp_path / "uas"
+    (uas / ".venv" / "bin").mkdir(parents=True)
+    (uas / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    (uas / "scripts").mkdir()
+    (uas / "scripts" / "process_flight.py").write_text(f'''
+import json, shutil, sys
+from pathlib import Path
+a = sys.argv
+work = Path(a[a.index("--work") + 1]); work.mkdir(parents=True, exist_ok=True)
+flight = Path(a[a.index("--flight") + 1])
+assert sorted(p.name for p in (flight / "images").iterdir()) == ["DJI_20261129133527_0001_V.JPG",
+                                                                 "DJI_20261129134826_0001_V.JPG"]
+assert sorted(p.name for p in (flight / "gnss").iterdir()) == ["DJI_20261129133527_0002_D.MRK",
+                                                               "DJI_20261129134826_0002_D.MRK"]
+assert a[a.index("--snow-off") + 1].endswith("ground.vrt")
+poly = json.loads(Path(a[a.index("--polygon") + 1]).read_text())
+assert sorted(f["properties"]["path"] for f in poly["features"]) == ["Professor_PTC", "Widow"]
+assert "--no-structures" in a
+shutil.copy("{dsm}", work / "dsm.tif")
+(work / "qa.json").write_text(json.dumps({{"status": "hold", "final_dsm": str(work / "dsm.tif"),
+    "shift_applied": {{"source": "structures", "enu_m": [0, 0, 0]}},
+    "checks": [{{"name": "images_aligned_ratio", "pass": True}}, {{"name": "negative_fraction", "pass": False}}]}}))
+sys.exit(5)
+''')
+    cfg["paths"].update(uas_pipeline=str(uas), nodeodm_lock=str(tmp_path / "nodeodm.lock"))
+    cfg["process"] = {"rtklib_bin": "/nonexistent"}
+    cfg["_path"] = tmp_path / "producer.toml"
+    for folder, ts in (("261129_professor_sz_rtk", "20261129133527"), ("261129_widow_sz_rtk", "20261129134826")):
+        d = sp.flight_dir(cfg, folder)
+        (d / "images").mkdir(parents=True)
+        (d / "gnss").mkdir()
+        (d / "images" / f"DJI_{ts}_0001_V.JPG").write_bytes(b"jpg")
+        (d / "gnss" / f"DJI_{ts}_0002_D.MRK").write_text("1\n")
+        (d / "gnss" / "ppk_file_name.pbk").write_text("x")      # in both folders: not linked
+        sp.write_state(cfg, folder, {"folder": folder, "status": "downloaded", "site": folder.split("_")[1],
+                                     "date": "2026-11-29", "downloaded_at": sp._iso(T0 - dt.timedelta(hours=2))})
+    assert sp.process(cfg, now=T0, launch=False) == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "processing"
+    assert sp.run_group(cfg, "261129_profwidow") == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered" and g["process_flight_rc"] == 5      # held only on a DEM check
+    for name in ("Professor_PTC", "Widow"):
+        body = json.loads((tmp_path / name / "surveys" / f"261129_{name}_snowHeight.READY").read_text())
+        assert body["source_copy"]["dsm_sha256"] == sp.sha256(dsm)
+        assert set(body["flights"]) == {"261129_professor_sz_rtk", "261129_widow_sz_rtk"}
+    assert sp.read_state(cfg, "261129_widow_sz_rtk")["delivered"]
+    assert not alerts
+
+
+def test_review_dates_process_but_never_deliver(tmp_path, alerts, monkeypatch):
+    cfg = _pcfg(tmp_path)
+    cfg["process"]["review_dates"] = ["2026-11-29"]
+    cfg["paths"].update(nodeodm_lock=str(tmp_path / "lock"), uas_pipeline=str(tmp_path))
+    cfg["_path"] = tmp_path / "p.toml"
+    gid = "261129_sisters"
+    work = sp.group_dir(cfg, gid) / "work"
+    work.mkdir(parents=True)
+    (work / "qa.json").write_text(json.dumps({"status": "pass", "checks": [{"name": "x", "pass": True}]}))
+    sp.write_group(cfg, gid, {"id": gid, "date": "2026-11-29", "group": "sisters", "flights": [], "log": "l"})
+    monkeypatch.setattr(sp, "build_inputs", lambda c, g: {"structures": None, "flight": "f", "ground": "g",
+                                                         "polygon": "p"})
+    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(sp, "deliver", lambda *a, **k: pytest.fail("delivered a review date"))
+    assert sp.run_group(cfg, gid) == 5
+    g = sp.read_group(cfg, gid)
+    assert g["status"] == "hold" and "review_dates" in g["reason"] and "held for review" in alerts[0]
+
+
+# --------- Cleanup ---------
+
+def _cleanup_setup(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    gid = "261129_profwidow"
+    work = sp.group_dir(cfg, gid) / "work"
+    for d in ("odm/odm_dem", "odm/odm_orthophoto", "odm/odm_report", "odm/odm_texturing",
+              "odm/entwine_pointcloud", "products", "images_selected", "gnss"):
+        (work / d).mkdir(parents=True)
+    for f in ("odm/odm_dem/dsm.tif", "odm/odm_dem/dsm_gnss_shifted.tif", "odm/odm_orthophoto/o.tif",
+              "odm/odm_report/stats.json", "odm/odm_texturing/t.obj", "products/snow_height_5cm.tif",
+              "gnss/gnss_shift.json"):
+        (work / f).write_bytes(b"x" * 1000)
+    (work / "qa.json").write_text(json.dumps({"final_dsm": str(work / "odm/odm_dem/dsm_gnss_shifted.tif")}))
+    flights = ["261129_professor_sz_rtk", "261129_widow_sz_rtk"]
+    for f in flights:
+        d = sp.flight_dir(cfg, f)
+        (d / "images").mkdir(parents=True)
+        (d / "gnss").mkdir()
+        (d / "images" / "DJI_1_V.JPG").write_bytes(b"j" * 5000)
+        (d / "gnss" / "DJI_1_D.MRK").write_text("1\n")
+    g = {"id": gid, "date": "2026-11-29", "group": "profwidow", "flights": flights, "status": "delivered",
+         "started": sp._iso(T0)}
+    sp.write_group(cfg, gid, g)
+    return cfg, g, work
+
+
+def _done(tmp_path, name, mtime):
+    sd = tmp_path / name / "surveys"
+    sd.mkdir(parents=True, exist_ok=True)
+    m = sd / f"261129_{name}_snowHeight.DONE"
+    m.write_text("{}")
+    os.utime(m, (mtime.timestamp(), mtime.timestamp()))
+
+
+def test_cleanup_waits_for_done_on_every_path_plus_seven_days(tmp_path):
+    cfg, g, _ = _cleanup_setup(tmp_path)
+    due, why = sp.cleanup_due(cfg, g, T0 + dt.timedelta(days=30))
+    assert not due and "not DONE" in why
+    _done(tmp_path, "Professor_PTC", T0)
+    assert not sp.cleanup_due(cfg, g, T0 + dt.timedelta(days=30))[0]       # Widow still running
+    _done(tmp_path, "Widow", T0 + dt.timedelta(days=1))
+    assert not sp.cleanup_due(cfg, g, T0 + dt.timedelta(days=7, hours=23))[0]
+    assert sp.cleanup_due(cfg, g, T0 + dt.timedelta(days=8))[0]
+    for status in ("hold", "failed", "processing"):
+        assert not sp.cleanup_due(cfg, {**g, "status": status}, T0 + dt.timedelta(days=99))[0]
+
+
+def test_cleanup_keeps_final_dsm_ortho_report_gnss_and_deliveries(tmp_path):
+    cfg, g, work = _cleanup_setup(tmp_path)
+    for name in ("Professor_PTC", "Widow"):
+        _done(tmp_path, name, T0)
+    deliv = sp.work_dir(cfg) / "deliveries" / "261129_profwidow" / "source"
+    deliv.mkdir(parents=True)
+    (deliv / "dsm.tif").write_bytes(b"d")
+    assert sp.cleanup(cfg, now=T0 + dt.timedelta(days=6)) == 0
+    assert (sp.flight_dir(cfg, g["flights"][0]) / "images").exists()        # not yet
+    sp.cleanup(cfg, now=T0 + dt.timedelta(days=8))
+    for f in g["flights"]:
+        assert not (sp.flight_dir(cfg, f) / "images").exists()
+        assert (sp.flight_dir(cfg, f) / "gnss" / "DJI_1_D.MRK").exists()
+    kept = {p.relative_to(work).as_posix() for p in work.rglob("*") if p.is_file()}
+    assert kept == {"qa.json", "odm/odm_dem/dsm_gnss_shifted.tif", "odm/odm_orthophoto/o.tif",
+                    "odm/odm_report/stats.json", "gnss/gnss_shift.json"}
+    assert (deliv / "dsm.tif").exists()
+    st = sp.read_group(cfg, g["id"])
+    assert st["cleaned"] and st["cleaned_bytes"] == 2 * 5000 + 3 * 1000
+
+
+def test_cleanup_dry_run_deletes_nothing(tmp_path):
+    cfg, g, work = _cleanup_setup(tmp_path)
+    for name in ("Professor_PTC", "Widow"):
+        _done(tmp_path, name, T0)
+    sp.cleanup(cfg, now=T0 + dt.timedelta(days=8), dry_run=True)
+    assert (work / "odm/odm_texturing/t.obj").exists() and "cleaned" not in sp.read_group(cfg, g["id"])
+
+
+@pytest.mark.parametrize("qa, held", [
+    ({"shift_applied": {"source": "gnss"}, "checks": []}, True),                    # GNSS alone
+    ({"shift_applied": {"source": "gnss"}, "checks": [
+        {"name": "structure_residual_up_m", "pass": True},
+        {"name": "structure_residual_horizontal_m", "pass": False}]}, True),        # check failed
+    ({"shift_applied": {"source": "gnss"}, "checks": [
+        {"name": "structure_residual_up_m", "pass": True},
+        {"name": "structure_residual_horizontal_m", "pass": True}]}, False),        # confirmed
+    ({"shift_applied": {"source": "structures"}, "checks": []}, False),
+    ({"shift_applied": {"source": None}, "checks": [{"name": "gcps_used", "pass": True}]}, False),
+    ({"shift_applied": {"source": None}, "checks": []}, True),                     # raw RTK offset
+])
+def test_gnss_shift_needs_a_cross_check(qa, held):
+    """uas_work 2026-11-30: EC01 PPK on 11/24 was 5.6 m off vertically with IQR U 0.31 m."""
+    assert (sp.crosscheck_problem(qa) is not None) is held
+
+
+def test_deliver_holds_an_unconfirmed_gnss_shift(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    q = json.loads(qa.read_text())
+    q["checks"] = [c for c in q["checks"] if not c["name"].startswith("structure_")]
+    qa.write_text(json.dumps(q))
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 5
+    assert not (tmp_path / "Widow" / "surveys").exists()

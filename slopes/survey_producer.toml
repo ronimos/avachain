@@ -1,0 +1,57 @@
+# survey_producer.toml — the ODM survey producer (src/avachain/survey_producer.py)
+#
+# S3 flight folders -> ODM (uas_pipeline, as a subprocess) -> raw snow height ->
+# each path's survey_dir (docs/deployment.md 2.1). Replaces SiteScan (Ron,
+# 2026-11-30). Each slope below needs a [survey_producer] table in its own
+# slope_config.toml (s3_site, flight_group). The DEM, boundary and survey dir
+# come from that TOML, never from here.
+
+# Slope folders next to this file (slopes/<name>/slope_config.toml).
+slopes = ["Professor_PTC", "Widow", "Sisters"]
+
+[s3]
+bucket     = "caic-survey-data"
+raw_prefix = "avachain/raw"       # raw/<YYMMDD>_<site>_<sz|full>_rtk/ (flat: JPGs + DJI MRK/OBS/NAV/RTK)
+region     = "us-west-2"
+profile    = ""                   # "" = the default AWS profile of the user cron runs as
+
+[poll]
+# No upload-done object (Ron, 2026-11-30): poll every 10 min (cron), a folder is a
+# candidate after quiet_minutes with no change, then the MRK/OBS completeness check.
+quiet_minutes = 20
+segment_gap_s = 180
+# Folders dated before this are not snow surveys (the 260922 / 261018 ground flights).
+first_date    = "2026-11-20"
+
+[paths]
+work_dir     = "/home/avachain/work/survey_producer"   # state, downloads, staged deliveries
+uas_pipeline = "/home/avachain/code/uas_pipeline"      # odm-gcp-pipeline branch, own .venv
+nodeodm_lock = "/home/avachain/work/locks/nodeodm.lock" # one ODM task on the host (shared with uas_work tests)
+
+[process]
+# One flight group at a time (Professor + Widow = one job), oldest first, under
+# [paths] nodeodm_lock: process_flight.py --no-gcps (targets are buried once it
+# snows), GNSS shift, structures where the path has a list (Sisters).
+# Image selection (Ron, 2026-11-30: b12 unattended): on 261018, b12 was ~3x faster
+# than a, at 0.070 vs 0.065 m NMAD (full set 0.047). On 261124 the snow-on
+# structure shift matched the full set within 0.06 m. The full photo set stays
+# in work/ and S3, so a full rerun is always possible.
+select       = "b"
+select_set   = ["min_views=12", "min_directions=3"]
+nodeodm_url  = "http://127.0.0.1:3001"      # the production NodeODM (nodeodm-avachain)
+rtklib_bin   = "/home/avachain/bin"         # RTKLIB demo5 rnx2rtkp / convbin
+# No ODM start in the avachain nightly window (local time); a running job finishes.
+timezone     = "America/Denver"
+night_start  = "21:00"
+night_end    = "05:00"
+# Wait this long after a group's last download before starting it, so a flight
+# uploaded a bit later (the other site of a combined group) joins the same job.
+group_wait_minutes = 60
+# Dates processed but never delivered automatically (a person reviews first).
+# 2026-11-29: the GNSS PPK is poor on every flight that day (Sisters U -8.4 m;
+# Prof+Widow IQR U 2.42 m), under investigation in uas_work.
+review_dates = ["2026-11-29"]
+# Photos and ODM intermediates are deleted this many days after the chain marked
+# every path's survey DONE (Ron, 2026-11-30; S3 raw/ keeps the photos). Kept: gnss/,
+# the final DSM, the orthophoto, qa.json, the ODM report, deliveries/.
+cleanup_days = 7

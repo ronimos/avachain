@@ -136,6 +136,17 @@ publish_root = "/home/www/html/ron/runout_forecast"  # -> forecasts/Widow/<date>
 lock_file    = "/home/avachain/work/runout/.runout.lock"   # one for every slope: 4 sims at most
 priority     = 3      # runout queue: every T_0 first, then by this (Sisters 1, Professor 2, Widow 3)
 
+
+# ---------------------------------------------------------------------------
+# [survey_producer] — where this path's surveys come from (survey_producer.py,
+# slopes/survey_producer.toml). s3_site is the site token in the S3 flight folder
+# (raw/<YYMMDD>_<site>_<sz|full>_rtk/). flight_group: Professor and Widow are
+# flown as one flight and processed as one ODM job (Ron, 2026-11-30).
+# ---------------------------------------------------------------------------
+[survey_producer]
+s3_site      = "widow"
+flight_group = "profwidow"
+
 [alerts]
 email = []
 

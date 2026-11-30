@@ -1,0 +1,27 @@
+# nodeodm-avachain.compose.yaml — the production NodeODM for the survey producer
+# (src/avachain/survey_producer.py, [process] nodeodm_url).
+#
+# Same image (pinned by digest) and caps as uas_pipeline/docker/compose.yaml,
+# which the uas_work tests use on 127.0.0.1:3000. This one is on 3001, with its
+# task data under /home/avachain/work (Docker's data-root is on the 70 GB root
+# disk). The two containers never run tasks at the same time: every ODM run on
+# the host takes /home/avachain/work/locks/nodeodm.lock (Ron, 2026-11-30), and two
+# 75-93 GiB runs at once would not fit beside the nightly avachain runs.
+#
+#   docker compose -f docker/nodeodm-avachain.compose.yaml -p nodeodm-avachain up -d
+#   curl -s 127.0.0.1:3001/info
+services:
+  nodeodm:
+    image: opendronemap/nodeodm@sha256:fcd99eb23d8db194a7d1dc95f029f518283b3d6be32dd64422395f4e7af56720
+    container_name: nodeodm-avachain
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3001:3000"
+    command: ["--max_concurrency", "24", "--max_images", "2000"]
+    volumes:
+      - /home/avachain/work/nodeodm_data:/var/www/data
+    deploy:
+      resources:
+        limits:
+          memory: 96g
+          cpus: "24"
