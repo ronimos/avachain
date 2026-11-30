@@ -593,6 +593,10 @@ def test_cleanup_dry_run_deletes_nothing(tmp_path):
     ({"shift_applied": {"source": "structures"}, "checks": []}, False),
     ({"shift_applied": {"source": None}, "checks": [{"name": "gcps_used", "pass": True}]}, False),
     ({"shift_applied": {"source": None}, "checks": []}, True),                     # raw RTK offset
+    ({"checks": [{"name": "structures_used", "pass": True},                         # pre-f2c900b qa.json
+                 {"name": "structure_plane_residual_m", "pass": True}]}, False),
+    ({"shift_applied": {"source": None}, "checks": [{"name": "structures_used", "pass": True},
+                 {"name": "structure_plane_residual_m", "pass": True}]}, True),     # new qa: trust the key
 ])
 def test_gnss_shift_needs_a_cross_check(qa, held):
     """uas_work 2026-11-30: EC01 PPK on 11/24 was 5.6 m off vertically with IQR U 0.31 m."""

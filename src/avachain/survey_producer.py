@@ -562,6 +562,8 @@ def crosscheck_problem(qa: dict) -> Optional[str]:
     if passed("gcps_used"):
         return None
     src = (qa.get("shift_applied") or {}).get("source")
+    if "shift_applied" not in qa and passed("structures_used") and passed("structure_plane_residual_m"):
+        src = "structures"      # a qa.json from before f2c900b: these checks exist only when applied
     if src == "structures":
         return None
     if src == "gnss":
