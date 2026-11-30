@@ -507,6 +507,7 @@ SLOPE_SCRIPTS=$PROJECT_DIR/slopes/{slope_name}
 TOML=$PROJECT_DIR/slopes/{slope_name}/slope_config.toml
 PIPELINE="python $PROJECT_DIR/src/avachain/forcing_pipeline.py --toml $TOML"
 ANALYSIS="python $PROJECT_DIR/src/avachain/analysis_pipeline.py --toml $TOML"
+AWS="python $PROJECT_DIR/src/avachain/aws_ingest.py --toml $TOML"
 NWP="python $PROJECT_DIR/src/avachain/nwp_ingest.py --toml $TOML"
 SMET_APPEND="python $PROJECT_DIR/src/avachain/smet_append.py --toml $TOML"
 CYCLE="python $PROJECT_DIR/src/avachain/snowpack_cycle.py --toml $TOML"
@@ -700,7 +701,10 @@ step2c_start=$SECONDS
 # Only rows from the previous survey (the survey anchor, not yet moved) on
 # change, and the survey cycle restarts SNOWPACK there; earlier rows are kept.
 $PIPELINE smet --since-survey-anchor
-# smet ends at the survey time; append station observations up to now.
+# smet ends at the survey time; append station observations up to now. Fetch
+# them first: a survey arrives at any hour, and without this the station cache
+# ended at the last nightly's data (Sisters 261124 failed at Step 3, 2026-11-30).
+$AWS
 $SMET_APPEND
 step2c_elapsed=$((SECONDS - step2c_start))
 STEP_TIMES+=" smet=$step2c_elapsed"

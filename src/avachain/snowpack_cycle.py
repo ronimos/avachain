@@ -297,27 +297,11 @@ def survey_ts(cfg: ProjectConfig, survey_date: str) -> pd.Timestamp:
 
 def last_observed_ts(cfg: ProjectConfig) -> pd.Timestamp:
     """Earliest last-observed row over all cluster SMETs (NWP rows excluded)."""
-    from nwp_ingest import NWP_FLAG
-    last = None
-    for p in sorted(cfg.smet_dir.glob("cluster_*.smet")):
-        t_file = None
-        in_data = False
-        with open(p) as f:
-            for line in f:
-                s = line.strip()
-                if not in_data:
-                    in_data = s == "[DATA]"
-                    continue
-                if NWP_FLAG in s:
-                    break
-                if s and not s.startswith("#"):
-                    t_file = s.split()[0]
-        if t_file is not None:
-            t = _ts(t_file)
-            last = t if last is None or t < last else last
+    from nwp_ingest import last_observed_row
+    last = last_observed_row(cfg.smet_dir)
     if last is None:
         raise CycleError(f"no observed SMET rows in {cfg.smet_dir}")
-    return last
+    return _ts(last)
 
 
 def events_between(cfg: ProjectConfig, t0: pd.Timestamp,

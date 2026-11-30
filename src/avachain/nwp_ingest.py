@@ -185,6 +185,46 @@ def forecast_window(wrf_smet_path: Path, lead_hours: float, now=None):
     return stable, min(want, last), last < want
 
 
+def last_observed_row(smet_dir: Path) -> pd.Timestamp | None:
+    """Earliest last-observed row over all cluster SMETs (NWP rows excluded), or
+    None when there is none (a fresh slope)."""
+    last = None
+    for p in sorted(Path(smet_dir).glob("cluster_*.smet")):
+        t_file = None
+        in_data = False
+        with open(p) as f:
+            for line in f:
+                s = line.strip()
+                if not in_data:
+                    in_data = s == "[DATA]"
+                    continue
+                if NWP_FLAG in s:
+                    break
+                if s and not s.startswith("#"):
+                    t_file = s.split()[0]
+        if t_file is not None:
+            t = pd.Timestamp(t_file)
+            last = t if last is None or t < last else last
+    return last
+
+
+def stable_clock(smet_dir: Path | None, now=None) -> pd.Timestamp:
+    """The clock T_stable is read against (naive UTC): now (the replay clock when
+    set), but never later than the last observed SMET row.
+
+    T_stable ends the observed SNOWPACK pass, so it cannot pass the forcing. At
+    the nightly (22:00 local) the station data reach ~04 UTC and T_stable is
+    00 UTC, so this changes nothing. A survey that arrives in the day ran with
+    forcing to 04 UTC and T_stable 18 UTC, and every cluster stopped short
+    (Sisters 261124, 2026-11-30).
+    """
+    now = replay_as_of(now)
+    now = pd.Timestamp(now) if now else pd.Timestamp("now", tz="UTC")
+    now = now.tz_convert("UTC").tz_localize(None) if now.tzinfo else now   # naive UTC, like get_stable_ts
+    obs = last_observed_row(smet_dir) if smet_dir is not None else None
+    return obs if obs is not None and obs < now else now
+
+
 def get_stable_ts(wrf_smet_path: Path, now=None) -> pd.Timestamp | None:
     """Return the last timestamp in the WRF SMET file that is ≤ now (UTC).
 
@@ -528,16 +568,20 @@ def main() -> None:
         print("ERROR: no SMET directory — provide --toml or --smet-dir")
         sys.exit(1)
 
-    # Determine T_stable
-    stable_ts = get_stable_ts(wrf_smet_path)
+    # Determine T_stable: the last WRF row at or before now, and never past the
+    # observed forcing (stable_clock)
+    clock = stable_clock(smet_dir)
+    stable_ts = get_stable_ts(wrf_smet_path, now=clock)
     if stable_ts is None:
         print("ERROR: could not determine T_stable from WRF SMET (no timestamps ≤ now)")
         sys.exit(1)
+    if get_stable_ts(wrf_smet_path) != stable_ts:
+        print(f"  observed forcing ends {clock:%Y-%m-%dT%H:%M}: T_stable held there")
     print(f"  T_stable = {stable_ts}")
 
     # Read WRF data from T_stable to T_stable + lead_hours, clamped to the
     # file's last forecast timestamp.
-    win = forecast_window(wrf_smet_path, args.lead_hours)
+    win = forecast_window(wrf_smet_path, args.lead_hours, now=clock)
     if win is None:
         print("ERROR: WRF SMET has no forecast rows after T_stable")
         sys.exit(1)

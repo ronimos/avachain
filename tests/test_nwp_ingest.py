@@ -448,3 +448,67 @@ class TestForecastSmets:
               for c in ("cluster_0001", "cluster_0002")}
         assert ta["cluster_0001"] == pytest.approx(1.0)
         assert ta["cluster_0002"] == pytest.approx(1.0 + LAPSE_RATE_K_PER_M * 500, abs=1e-3)
+
+
+# ---------------------------------------------------------------------------
+# T_stable never passes the observed forcing (stable_clock)
+# ---------------------------------------------------------------------------
+
+class TestStableClock:
+    """Sisters 261124 (2026-11-30): a survey run at 14:40 MST had station forcing to
+    04 UTC and T_stable 18 UTC, so every cluster stopped short of the cycle's end."""
+
+    def _smets(self, tmp_path, last_rows):
+        d = tmp_path / "smet"
+        d.mkdir()
+        for i, last in enumerate(last_rows, 1):
+            rows = [f"{t} -5 80 3 270 0 250 0 100" for t in pd.date_range(end=last, periods=3, freq="h")
+                    .strftime("%Y-%m-%dT%H:%M")]
+            (d / f"cluster_{i:04d}.smet").write_text(CLUSTER_HEADER + "\n".join(rows) + "\n")
+        return d
+
+    def _wrf(self, tmp_path):
+        return _make_wrf_smet(tmp_path, [(t.strftime("%Y-%m-%dT%H:%M"), -5, 80, 3, 270, 0, 250, 0)
+                                         for t in pd.date_range("2026-11-29T00:00", "2026-12-03T00:00", freq="6h")])
+
+    def test_daytime_survey_holds_t_stable_at_the_observed_forcing(self, tmp_path):
+        from nwp_ingest import stable_clock
+        d = self._smets(tmp_path, ["2026-11-30T04:00", "2026-11-30T05:00"])     # earliest wins
+        now = pd.Timestamp("2026-11-30T21:40", tz="UTC")
+        clock = stable_clock(d, now=now)
+        assert clock == pd.Timestamp("2026-11-30T04:00")
+        wrf = self._wrf(tmp_path)
+        assert get_stable_ts(wrf, now=now.tz_localize(None)) == _ts("2026-11-30T18:00")   # the bug
+        assert get_stable_ts(wrf, now=clock) == _ts("2026-11-30T00:00")        # the fix
+
+    def test_nightly_is_unchanged(self, tmp_path):
+        from nwp_ingest import stable_clock
+        d = self._smets(tmp_path, ["2026-12-01T04:00"])
+        now = pd.Timestamp("2026-12-01T05:10", tz="UTC")                       # 22:10 MST
+        assert get_stable_ts(self._wrf(tmp_path), now=stable_clock(d, now=now)) == _ts("2026-12-01T00:00")
+
+    def test_nwp_rows_do_not_count_and_no_smets_means_now(self, tmp_path):
+        from nwp_ingest import stable_clock, last_observed_row
+        d = self._smets(tmp_path, ["2026-11-30T04:00"])
+        p = d / "cluster_0001.smet"
+        p.write_text(p.read_text() + NWP_FLAG + "\n2026-12-02T00:00 -9 80 3 270 0 250 0 -999\n")
+        assert last_observed_row(d) == pd.Timestamp("2026-11-30T04:00")
+        now = pd.Timestamp("2026-11-30T21:40", tz="UTC")
+        empty = tmp_path / "none"
+        empty.mkdir()
+        assert stable_clock(empty, now=now) == pd.Timestamp("2026-11-30T21:40")
+        assert stable_clock(None, now=now) == pd.Timestamp("2026-11-30T21:40")
+
+    def test_print_window_uses_the_clamp(self, tmp_path, monkeypatch):
+        import subprocess
+        d = self._smets(tmp_path, ["2026-11-30T04:00"])
+        wrf = self._wrf(tmp_path)
+        old = __import__("time").time() - 3600                 # settled (wrf_ready), not mid-rebuild
+        __import__("os").utime(wrf, (old, old))
+        env = {**__import__("os").environ, "AVACHAIN_AS_OF": "2026-11-30T21:40"}
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent.parent / "src/avachain/nwp_ingest.py"),
+                            "--wrf-smet", str(wrf), "--smet-dir", str(d), "--lead-hours", "48",
+                            "--print-window"], capture_output=True, text=True, env=env)
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert r.stdout.strip().splitlines()[-1] == "2026-11-30T00:00 2026-12-02T00:00"
+        assert "T_stable held there" in r.stdout

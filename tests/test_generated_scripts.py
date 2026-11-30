@@ -191,6 +191,16 @@ class TestSurveyFlow:
         assert sh.index("$PIPELINE smet") < sh.index("$SMET_APPEND") < sh.index("$NWP --lead-hours")
 
     @pytest.mark.parametrize("slope", SLOPES)
+    def test_survey_run_fetches_station_data_first(self, install, slope):
+        """A survey arrives at any hour. Without the fetch, the station cache ended at
+        the last nightly's data and the survey cycle ran past its forcing (Sisters
+        261124 failed at Step 3, 2026-11-30)."""
+        sh = install._render_run_operational(_cfg(slope))
+        assert 'AWS="python $PROJECT_DIR/src/avachain/aws_ingest.py --toml $TOML"' in sh
+        assert sh.index("$PIPELINE smet") < sh.index("\n$AWS\n") < sh.index("$SMET_APPEND\n") \
+            < sh.index("$NWP --lead-hours")
+
+    @pytest.mark.parametrize("slope", SLOPES)
     def test_smet_dir_default_exists(self, install, slope):
         """Defaulted to a nonexistent outputs/smet, so SNOWPACK found no input."""
         sh = install._render_run_snowpack(_cfg(slope))
