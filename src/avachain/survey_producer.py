@@ -630,6 +630,11 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
               "A person decides; deliver anyway with --force-hold \"reason\".")
         return 5
     yymmdd = date.strftime("%y%m%d")
+    g0 = read_group(cfg, f"{yymmdd}_{group}")
+    if g0 and g0.get("status") == "processing" and g0.get("pid") and _pid_alive(g0["pid"]) \
+            and g0["pid"] != os.getpid():
+        print(f"{yymmdd}_{group} is being processed (pid {g0['pid']}): not delivered by hand now")
+        return 2
     stage = work_dir(cfg) / "deliveries" / f"{yymmdd}_{group}"
     stage.mkdir(parents=True, exist_ok=True)
     flight_states = {f: read_state(cfg, f) for f in flights}
@@ -703,11 +708,13 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
                 s["delivered"] = _iso(dt.datetime.now(dt.timezone.utc))
                 write_state(cfg, f, s)
         gid = f"{yymmdd}_{group}"
-        g = read_group(cfg, gid)
-        if g is not None:          # a held group a person delivered by hand
-            g.update(status="delivered", forced_on_hold=force_hold,
-                     delivered=_iso(dt.datetime.now(dt.timezone.utc)))
-            write_group(cfg, gid, g)
+        # recorded even for a hand delivery, so `process` never runs this group again
+        g = read_group(cfg, gid) or {"id": gid, "date": date.isoformat(), "group": group,
+                                     "flights": sorted(flights), "started": _iso(dt.datetime.now(dt.timezone.utc)),
+                                     "reason": "delivered by hand"}
+        g.update(status="delivered", forced_on_hold=force_hold,
+                 delivered=_iso(dt.datetime.now(dt.timezone.utc)))
+        write_group(cfg, gid, g)
     return 0
 
 

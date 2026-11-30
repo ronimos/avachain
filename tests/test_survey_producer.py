@@ -606,3 +606,10 @@ def test_deliver_holds_an_unconfirmed_gnss_shift(tmp_path):
     qa.write_text(json.dumps(q))
     assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 5
     assert not (tmp_path / "Widow" / "surveys").exists()
+
+
+def test_hand_delivery_records_the_group_so_process_skips_it(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa, flights=["261129_professor_sz_rtk"]) == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered" and g["flights"] == ["261129_professor_sz_rtk"]
