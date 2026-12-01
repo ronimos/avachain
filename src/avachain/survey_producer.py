@@ -548,12 +548,16 @@ def sha256(path) -> str:
 # --------- RTK base frame ---------
 #
 # From 2026-11-29 Ryan sets the RTK base up on one surveyed point per site (one at
-# Sisters, one for Professor/Widow) and uses it for every flight. The drone's RTK
-# photo positions, and so the ODM DSM, are then in the frame of that point's
-# coordinates, which is ITRF (WGS84) at the current epoch, not NAD83(2011): on
-# 11/29 the Sisters structures put the DSM at E -1.12 N +0.44 U -0.75 m, the two
-# usable PPK solutions at Prof/Widow at -1.35/+0.46/-0.56 and -1.42/+0.38/-0.68,
-# and ITRF2014 @ 2026.91 - NAD83(2011) here is -1.36/+0.49/-0.84. The CORS PPK
+# Sisters, one for Professor/Widow) and uses it for every flight. The point's
+# coordinates are NAD83(2011) (Ryan, via Ron, 2026-12-01), yet the photo positions,
+# and so the ODM DSM, come out in ITRF (WGS84) at the current epoch: on 11/29 the
+# Sisters structures put the DSM at E -1.12 N +0.44 U -0.75 m, the two usable PPK
+# solutions at Prof/Widow at -1.35/+0.46/-0.56 and -1.42/+0.38/-0.68, and
+# ITRF2014 @ 2026.91 - NAD83(2011) here is -1.36/+0.49/-0.84. Most likely the DJI
+# app converts the entered NAD83 coordinates to WGS84 and tags the photos in
+# WGS84 (not confirmed; the .RTK logs carry no base position, 1005/1006). What
+# counts here is the frame of the PHOTO POSITIONS, measured, not the label of the
+# base coordinates. The CORS PPK
 # behind the GNSS shift (cobk, 19.5 km, 0-22 % fixed) is worse than that, so it
 # is skipped (--no-gnss-shift) and the DSM is translated by the computed frame
 # difference instead (Ron, 2026-12-01). Where structures exist (Sisters) they
@@ -576,8 +580,8 @@ def decimal_year(d: dt.date) -> float:
 def frame_shift_enu(x: float, y: float, frame_epsg: int, date: dt.date, h: float = 3600.0) -> list:
     """(frame - NAD83(2011)) at EPSG:6342 (x, y), in metres, as [E, N, U] on the 6342 grid.
 
-    This is the DSM's offset (RTK - truth, the sign of qa.json shifts) when the RTK
-    base coordinates are in ``frame_epsg`` (geographic 3D). The time-dependent
+    This is the DSM's offset (RTK - truth, the sign of qa.json shifts) when the
+    photo positions are in ``frame_epsg`` (geographic 3D). The time-dependent
     Helmert needs the epoch; a ballpark (null) transform is refused. h only
     matters at the ppb level.
     """
