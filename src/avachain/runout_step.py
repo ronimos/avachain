@@ -19,8 +19,8 @@ venv: AvaFrame 2.1 needs numpy < 2) on it:
        scen/<path_profile>/<YYYYMMDD>/T_n -> each verified release set, or
                                   a merged view of it when scenarios repeat
                                   the same runout input, or a near-identical
-                                  release (merge_view: one run per group,
-                                  with the summed probability)
+                                  release (merge_view: one run per identical
+                                  group, two at half weight per near group)
      Runout then writes its work tree, logs and products under work_dir and
      publishes report.html etc. to <publish_root>/forecasts/<path_profile>/.
   3. One global lock ([runout] lock_file) for every runout on the host, taken
@@ -216,7 +216,7 @@ def _input_key(scen_dir: Path) -> str:
 # propagates, the triggers converge on one slab: on Jan 18 (calibration
 # 2026-11-17.1) the five triggers give release polygons with IoU >= 0.991 and
 # volumes within 1 %, and their com1DFA reach masks overlap >= 0.98, so the 15
-# distinct runs are really 3 (one per depth percentile). A scenario joins a
+# distinct runs are nearly 3 (one per depth percentile). A scenario joins a
 # group when, against the group's first scenario,
 #   - every runout input except the release itself is identical: params other
 #     than the labels above and NEAR_TOLERATED_PARAMS, density.json's mean, and
@@ -227,19 +227,24 @@ def _input_key(scen_dir: Path) -> str:
 # NEAR_TOLERATED_PARAMS describe the release (area, depth, volume) or the
 # trigger, or are read by the runout only in fallbacks: scour_depth_m is the
 # entrainment depth only when the forecast's scour_depth.tif raster is missing
-# (on Jan 18 every run used the raster); the group runs with its first
-# scenario's value, and params.json records every member's under
-# `near_merged`. Not free: each member's runout is replaced by the
-# representative's, so the margins lose com1DFA's scatter under sub-1 %
-# release changes. Jan 18: P>=0.5 area +0.9 %, single margin cells up to
-# 0.64, 600-1 100 m2 move > 0.2 (of ~69 000 m2 reached), whichever trigger
-# represents. Measured on the nightly sets of 2026-11-26..30, near
+# (on Jan 18 every run used the raster); each run keeps its own value, and
+# params.json records every member's under
+# `near_merged`. Not free: the members' runouts are replaced by the group's
+# runs, so the margins lose some of com1DFA's scatter under sub-1 % release
+# changes (see NEAR_RUNS_PER_GROUP). Measured on the nightly sets of 2026-11-26..30, near
 # merging saves nothing there (quiet-day fallback rectangles of different
-# triggers sit apart) and 80 % on Jan 18 (15 -> 3 model runs, 9 -> 3 shots). [runout] merge_near =
+# triggers sit apart); on Jan 18 15 -> 6 model runs, 9 -> 6 shots. [runout] merge_near =
 # false turns it off; merge_near_release_iou / merge_near_volume_ratio set the
 # thresholds.
 NEAR_MIN_RELEASE_IOU = 0.98
 NEAR_MIN_VOLUME_RATIO = 0.98
+# Two runs per near group (Ron, 2026-12-01, option 2): one run carrying the
+# whole group's weight gives a hard edge; two runs of the first two distinct
+# inputs, EACH carrying HALF the group's weight, keep most of the margin
+# scatter. The 50/50 split matters: Jan 18, triggers 1772 + 37, 146 m2 move
+# > 0.2 at 50/50 against 694 m2 when the triggers are dealt 3/2 (60/40); any
+# pair at 50/50 gives 134-323 m2 (of ~69 000). Jan 18: 15 -> 6 model runs.
+NEAR_RUNS_PER_GROUP = 2
 NEAR_TOLERATED_PARAMS = ("release_area_m2", "mean_depth_m", "total_volume_m3", "trigger_cluster",
                          "A_ca_m", "depth_percentile", "scour_depth_m", "scour_depth_mid_m",
                          "hand_hardness_value")
@@ -304,20 +309,29 @@ def merge_groups(set_dir: Path, near: tuple | None = None) -> list[list[Path]]:
     exact = list(groups.values())
     if not near:
         return exact
-    merged: list[list[Path]] = []
+    merged: list[list[list[Path]]] = []     # near groups, each a list of exact groups
     keys: list[str] = []
     for g in exact:
         k = _near_key(g[0])
         for i, m in enumerate(merged):
-            if keys[i] == k and near_match(m[0], g[0], *near):
-                m.extend(g)
+            if keys[i] == k and near_match(m[0][0], g[0], *near):
+                m.append(g)
                 break
         else:
-            merged.append(list(g))
+            merged.append([g])
             keys.append(k)
-    for m in merged:
-        m.sort(key=lambda d: d.name)        # the representative stays the lowest id
-    return merged
+    # one list per near group; its exact groups' representatives are the
+    # candidates for the NEAR_RUNS_PER_GROUP runs (near_runs)
+    return [sorted((d for g in m for d in g), key=lambda d: d.name) for m in merged]
+
+
+def near_runs(group: list[Path]) -> list[Path]:
+    """The scenarios that run for a group: one per distinct runout input, in id
+    order, at most NEAR_RUNS_PER_GROUP. An identical-only group gives one."""
+    seen: dict[str, Path] = {}
+    for d in group:
+        seen.setdefault(_input_key(d), d)
+    return list(seen.values())[:NEAR_RUNS_PER_GROUP]
 
 
 def merge_view(set_dir: Path, view: Path, near: tuple | None = None) -> None:
@@ -342,36 +356,42 @@ def merge_view(set_dir: Path, view: Path, near: tuple | None = None) -> None:
     scen = view / "scenarios"
     scen.mkdir()
     for group in groups:
-        rep = group[0]
-        out = scen / rep.name
-        out.mkdir()
-        for f in rep.iterdir():
-            if f.name != "params.json":
-                (out / f.name).symlink_to(f)
-        params = json.loads((rep / "params.json").read_text())
-        if len(group) > 1:
-            params["scenario_probability"] = math.fsum(
-                json.loads((d / "params.json").read_text())["scenario_probability"]
-                for d in group)
-            params["merged_scenarios"] = [d.name for d in group]
-            if near:
+        runs = near_runs(group) if near else [group[0]]
+        share = 1.0 / len(runs)
+        total = math.fsum(json.loads((d / "params.json").read_text())["scenario_probability"]
+                          for d in group)
+        for rep in runs:
+            out = scen / rep.name
+            out.mkdir()
+            for f in rep.iterdir():
+                if f.name != "params.json":
+                    (out / f.name).symlink_to(f)
+            params = json.loads((rep / "params.json").read_text())
+            if len(group) > 1:
+                params["scenario_probability"] = total * share
+                params["merged_scenarios"] = [d.name for d in group]
+                if len(runs) > 1:
+                    params["near_runs"] = [r.name for r in runs]
+                    params["weight_share"] = share
                 key = _input_key(rep)
                 nm = {}
-                for d in group[1:]:
-                    if _input_key(d) != key:
+                for d in group:
+                    if d != rep and _input_key(d) != key:
                         iou, ratio = near_match(rep, d, 0.0, 0.0)
                         nm[d.name] = {"release_iou": round(iou, 4), "volume_ratio": round(ratio, 4),
                                       "scour_depth_m": json.loads((d / "params.json").read_text())
                                       .get("scour_depth_m")}
                 if nm:
                     params["near_merged"] = nm
-        (out / "params.json").write_text(json.dumps(params, indent=2))
+            (out / "params.json").write_text(json.dumps(params, indent=2))
     n = sum(len(g) for g in groups)
-    print(f"  {set_dir.name}: {n} scenarios, {len(groups)} distinct runout inputs "
+    n_runs = sum(len(near_runs(g)) if near else 1 for g in groups)
+    print(f"  {set_dir.name}: {n} scenarios, {n_runs} runs ({len(groups)} groups) "
           f"(identical{' and near-identical' if near else ''} inputs run once with their "
           f"summed probability)")
     (view / "merged_scenarios.json").write_text(json.dumps(
-        {g[0].name: [d.name for d in g] for g in groups}, indent=2))
+        {r.name: [d.name for d in g] for g in groups for r in (near_runs(g) if near else [g[0]])},
+        indent=2))
 
 
 def _write_shot_path_profile(path_profile: str, paths_dir: Path) -> None:

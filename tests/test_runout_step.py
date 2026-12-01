@@ -534,14 +534,20 @@ class TestMergeNear:
         assert [len(g) for g in rs.merge_groups(s)] == [1] * 5             # identical only: nothing
         view = tmp_path / "view"
         rs.merge_view(s, view, NEAR)
-        assert sorted(p.name for p in (view / "scenarios").iterdir()) == ["scenario_008"]
-        p = _params(view, "scenario_008")
-        assert p["merged_scenarios"] == sorted(specs)
-        assert p["scenario_probability"] == pytest.approx(5 * 0.036)
-        assert p["near_merged"]["scenario_023"]["release_iou"] == pytest.approx(0.992, abs=1e-3)
-        assert p["near_merged"]["scenario_023"]["scour_depth_m"] == 0.131
-        assert p["scour_depth_m"] == 0.0                                    # the representative's own
+        # two runs (option 2, Ron 2026-12-01): the first two distinct inputs, half the weight each
+        assert sorted(p.name for p in (view / "scenarios").iterdir()) == ["scenario_008", "scenario_023"]
+        a, b = _params(view, "scenario_008"), _params(view, "scenario_023")
+        for p in (a, b):
+            assert p["merged_scenarios"] == sorted(specs)
+            assert p["near_runs"] == ["scenario_008", "scenario_023"] and p["weight_share"] == 0.5
+            assert p["scenario_probability"] == pytest.approx(5 * 0.036 / 2)
+        assert a["near_merged"]["scenario_023"]["release_iou"] == pytest.approx(0.992, abs=1e-3)
+        assert a["near_merged"]["scenario_023"]["scour_depth_m"] == 0.131
+        assert a["scour_depth_m"] == 0.0 and b["scour_depth_m"] == 0.131    # each run its own
         assert (view / "scenarios" / "scenario_008" / "depth.tif").read_text() == "d50-raster-of-1772"
+        assert (view / "scenarios" / "scenario_023" / "depth.tif").read_text() == "d50-raster-of-37"
+        assert json.loads((view / "merged_scenarios.json").read_text()) == {
+            "scenario_008": sorted(specs), "scenario_023": sorted(specs)}
         assert handoff.verify(s) == []
 
     @pytest.mark.parametrize("change, why", [
@@ -580,8 +586,21 @@ class TestMergeNear:
         assert [len(g) for g in rs.merge_groups(s, NEAR)] == [10]
         view = tmp_path / "view"
         rs.merge_view(s, view, NEAR)
+        assert sorted(p.name for p in (view / "scenarios").iterdir()) == ["scenario_001", "scenario_006"]
         p = _params(view, "scenario_001")
         assert sorted(p["near_merged"]) == [f"scenario_{i:03d}" for i in range(6, 11)]   # not the copies
+        total = sum(kw["w"] for kw in specs.values())
+        runs = ("scenario_001", "scenario_006")
+        assert sum(_params(view, r)["scenario_probability"] for r in runs) == pytest.approx(total, rel=1e-15)
+
+    def test_one_run_per_group_when_set_to_one(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(rs, "NEAR_RUNS_PER_GROUP", 1)
+        s = _set(tmp_path, {"scenario_001": _trig(1, 9588.2), "scenario_002": _trig(2, 9484.8),
+                            "scenario_003": _trig(3, 9500.0)})
+        view = tmp_path / "view"
+        rs.merge_view(s, view, NEAR)
+        assert sorted(p.name for p in (view / "scenarios").iterdir()) == ["scenario_001"]
+        assert "weight_share" not in _params(view, "scenario_001")
 
     def test_toml_switch_and_thresholds(self, tmp_path):
         rc = rs.runout_settings(_toml(tmp_path))
@@ -591,7 +610,7 @@ class TestMergeNear:
         s = _set(tmp_path, {"scenario_001": _trig(1, 9588.2), "scenario_002": _trig(2, 9484.8)})
         rs.prepare_tree(rc, {"T_0": s}, "2026-12-05")
         day = tmp_path / "work" / "runout" / "P" / "scen" / "P_profile" / "20261205"
-        assert sorted(p.name for p in (day / "T_0" / "scenarios").iterdir()) == ["scenario_001"]
+        assert _params(day / "T_0", "scenario_001")["near_runs"] == ["scenario_001", "scenario_002"]
 
 
 # --- the host's runout queue and the T_0 / later split (Ron, 2026-11-18) -------
