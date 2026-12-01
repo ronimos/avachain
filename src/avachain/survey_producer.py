@@ -650,6 +650,101 @@ def apply_frame_shift(base: dict, qa: dict, polygon: Path, date: dt.date, out_di
     return None, None
 
 
+# --------- GCP checkpoints (record only) ---------
+#
+# Ron, 2026-12-01: the GCP finder (uas_pipeline scripts/find_gcps.py) runs after
+# ODM on every group with [gcp_check.<group>], and every target it places is
+# recorded as delivered DSM minus surveyed height. RECORD ONLY: no alert, no hold,
+# never ODM control, and a failure of the step never stops a delivery.
+#
+# Why not a check yet (measured on the 11/29 deliveries): the targets are small
+# and on boulders, and the snow-flight DSM smooths them. On the Sisters DSM, which
+# the structures confirm to ~0.1 m, the six targets read -1.39 .. +0.25 m
+# (median -0.38); Professor/Widow -0.44 .. +0.36. The finder's own ray
+# intersection is no better: it rejects targets far from their survey
+# ("inconsistent"), so it cannot see an offset. As control the 2-6 targets per
+# flight, all flagged for review, would hold every flight. The record is kept to
+# learn whether each target's offset is stable between flights: if it is, a
+# change between flights (base moved, app setting) would show even though the
+# absolute values are biased.
+
+def load_gcp_csv(path) -> dict:
+    """Surveyed GCPs, repeated occupations averaged: id -> (e, n, h), EPSG:6342 ellipsoidal.
+    Same columns as uas_pipeline's load_gcps (gcp_id/name, X/easting, Y/northing, Elevation/h)."""
+    import csv
+    rows: dict = {}
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        r = csv.DictReader(fh)
+        cols = {c.lower(): c for c in r.fieldnames}
+        pick = lambda *ns: next((cols[n] for n in ns if n in cols), None)
+        ci, ce, cn, ch = (pick("gcp_id", "name", "id", "point"), pick("x", "easting", "e"),
+                          pick("y", "northing", "n"), pick("elevation", "ellh", "height", "h", "z"))
+        if None in (ci, ce, cn, ch):
+            raise ValueError(f"{path}: no id/easting/northing/height columns in {r.fieldnames}")
+        for row in r:
+            rows.setdefault(row[ci].strip(), []).append((float(row[ce]), float(row[cn]), float(row[ch])))
+    return {k: tuple(sum(c) / len(v) for c in zip(*v)) for k, v in rows.items()}
+
+
+def dsm_minus_gcps(dsm, gcps: dict, radius_m: float = 0.25) -> dict:
+    """id -> median DSM height within radius_m of the point minus its surveyed height (m).
+    Points off the DSM or with no valid cells are left out. The ODM DSM is labelled
+    EPSG:32613 but holds EPSG:6342 numbers: it is indexed by coordinate, never reprojected."""
+    import numpy as np
+    import rasterio
+    from rasterio.windows import Window
+    out = {}
+    with rasterio.open(dsm) as d:
+        r = max(1, int(round(radius_m / abs(d.res[0]))))
+        yy, xx = np.mgrid[-r:r + 1, -r:r + 1]
+        disk = (yy ** 2 + xx ** 2) <= r * r
+        for k, (e, n, h) in gcps.items():
+            row, col = d.index(e, n)
+            if not (0 <= row < d.height and 0 <= col < d.width):
+                continue
+            a = d.read(1, window=Window(col - r, row - r, 2 * r + 1, 2 * r + 1), masked=True, boundless=True)
+            v = a[disk].compressed()
+            v = v[np.isfinite(v)]
+            if v.size:
+                out[k] = round(float(np.median(v)) - h, 3)
+    return out
+
+
+def find_targets(cfg, images: Path, gcps_csv: Path, out: Path) -> tuple:
+    """Run the finder. @returns (ids it placed with status ok, exit code).
+    Exit 0 ok, 2 too few GCPs, 4 needs review: all still give usable 'ok' targets.
+    'inconsistent' and 'too-few-views' targets are not checkpoints."""
+    uas = Path(cfg["paths"]["uas_pipeline"])
+    out.mkdir(parents=True, exist_ok=True)
+    with open(out / "find_gcps.log", "w") as log:
+        rc = subprocess.run([str(uas / ".venv" / "bin" / "python"), str(uas / "scripts" / "find_gcps.py"),
+                             "--images", str(images), "--gcps", str(gcps_csv), "--out", str(out)],
+                            cwd=str(uas), stdout=log, stderr=subprocess.STDOUT, timeout=3600).returncode
+    rep = out / "gcp_report.json"
+    if rc not in (0, 2, 4) or not rep.exists():
+        raise RuntimeError(f"find_gcps exit {rc} (log {out / 'find_gcps.log'})")
+    status = json.loads(rep.read_text()).get("status", {})
+    st = lambda v: v if isinstance(v, str) else (v or {}).get("state")
+    return sorted(k for k, v in status.items() if st(v) == "ok"), rc
+
+
+def gcp_checkpoints(cfg, group: str, images: Path, dsm, out: Path) -> Optional[dict]:
+    """Checkpoint record for the delivered DSM (information only), or None when the
+    group has no [gcp_check]."""
+    c = cfg.get("gcp_check", {}).get(group)
+    if not c:
+        return None
+    gcps = load_gcp_csv(c["csv"])
+    found, rc = find_targets(cfg, images, Path(c["csv"]), out)
+    dz = dsm_minus_gcps(dsm, {k: gcps[k] for k in found if k in gcps}, float(c.get("radius_m", 0.25)))
+    v = sorted(dz.values())
+    med = round((v[(len(v) - 1) // 2] + v[len(v) // 2]) / 2, 3) if v else None
+    return {"mode": "record_only", "gcps_csv": str(c["csv"]), "finder_exit": rc, "found": found,
+            "dz_m": dz, "n": len(dz), "median_dz_m": med,
+            "max_abs_dz_m": round(max(map(abs, v)), 3) if v else None,
+            "radius_m": float(c.get("radius_m", 0.25)), "dsm": str(dsm)}
+
+
 # --------- Deliver ---------
 
 def dsm_checks_failed(qa: dict, frame_shift: Optional[dict] = None) -> list:
@@ -726,8 +821,11 @@ def order_problem(cfg_slope, date: dt.date) -> Optional[str]:
 
 def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, flights=(),
             force_hold: Optional[str] = None, dry_run=False, force_check=False,
-            frame_shift: Optional[dict] = None) -> int:
+            frame_shift: Optional[dict] = None, checkpoints: Optional[dict] = None) -> int:
     """Deliver one flight group's survey to every path in it. @returns exit code.
+
+    @param checkpoints: the record from gcp_checkpoints, carried in the READY body
+                        and the group record (information; never a gate).
 
     @param frame_shift: the record from apply_frame_shift; ``dsm`` is then its
                         translated DSM. It replaces GCPs / the GNSS shift in the gate.
@@ -812,7 +910,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
                             "n_objects": (s or {}).get("n_objects")} for f, s in flight_states.items()},
             "dsm": str(dsm), "dem": str(sc.dem_path), "qa_json": str(qa_path), "source_copy": src_copy,
             "qa": _qa_summary(qa), "uas_pipeline_commit": _uas_commit(cfg),
-            "forced_on_hold": force_hold, "frame_shift": frame_shift, "snow_height": stats, "survey_check": chk,
+            "forced_on_hold": force_hold, "frame_shift": frame_shift, "gcp_checkpoints": checkpoints,
+            "snow_height": stats, "survey_check": chk,
             "tif_sha256": sha256(staged),
         }
         if dry_run:
@@ -840,6 +939,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
                                      "reason": "delivered by hand"}
         g.update(status="delivered", forced_on_hold=force_hold, frame_shift=frame_shift,
                  delivered=_iso(dt.datetime.now(dt.timezone.utc)))
+        if checkpoints is not None:
+            g["gcp_check"] = checkpoints
         write_group(cfg, gid, g)
     return 0
 
@@ -1095,6 +1196,18 @@ def run_group(cfg, gid) -> int:
                        f"{fcheck['tolerance_m']} m. Delivered on the structures. Did the base point, its "
                        f"coordinates or their frame change? Paths without structures in [rtk_base] would "
                        f"be off by this much.\nLog: {g['log']}")
+        ck = None
+        if qa.exists() and pf in (0, 5) and cfg.get("gcp_check", {}).get(g["group"]):
+            # GCP targets measured on the DSM that is delivered, record only (Ron, 2026-12-01)
+            try:
+                ck = gcp_checkpoints(cfg, g["group"], inp["flight"] / "images",
+                                     fs["dsm"] if fs else json.loads(qa.read_text())["final_dsm"],
+                                     group_dir(cfg, gid) / "gcp_check")
+            except Exception as e:      # never stops a delivery
+                ck = {"mode": "record_only", "error": f"{type(e).__name__}: {e}"}
+            g["gcp_check"] = ck
+            print(f"GCP checkpoints: {json.dumps({k: ck.get(k) for k in ('found', 'dz_m', 'median_dz_m', 'error')})}",
+                  flush=True)
         if pf not in (0, 5) or not qa.exists():
             g["status"], g["reason"] = "failed", f"process_flight exit {pf}"
             _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
@@ -1115,7 +1228,7 @@ def run_group(cfg, gid) -> int:
             rc = 5
         else:
             d = deliver(cfg, dt.date.fromisoformat(g["date"]), g["group"], Path(fs["dsm"]) if fs else None,
-                        qa, g["flights"], frame_shift=fs)
+                        qa, g["flights"], frame_shift=fs, checkpoints=ck)
             if d == 0:
                 g["status"] = "delivered"
                 rc = 0
@@ -1322,8 +1435,10 @@ def main(argv=None) -> int:
         if a.dsm and Path(a.dsm) != Path(fs["dsm"]):
             print(f"--frame-shifted delivers {fs['dsm']}; do not pass another --dsm")
             return 2
+    # a hand delivery of a held group keeps the checkpoints run-group measured
+    ck = (read_group(cfg, group_id(a.date.isoformat(), a.group)) or {}).get("gcp_check")
     return deliver(cfg, a.date, a.group, Path(fs["dsm"]) if fs else a.dsm, a.qa, a.flights, a.force_hold,
-                   a.dry_run, a.force_check, frame_shift=fs)
+                   a.dry_run, a.force_check, frame_shift=fs, checkpoints=ck)
 
 
 if __name__ == "__main__":

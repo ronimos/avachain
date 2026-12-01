@@ -91,3 +91,19 @@ frame_epsg = 7912                 # photo positions: ITRF2014 geographic 3D (ITR
 from_date  = "2026-11-29"
 frame_epsg = 7912
 max_structure_diff_m = 0.5        # 11/29: 0.24 / 0.06 / 0.09 m
+
+# GCP targets measured on snow flights, RECORD ONLY (Ron, 2026-12-01; survey_producer.py
+# "GCP checkpoints"). The finder runs after ODM; each target it places is stored as
+# delivered DSM minus surveyed height (median within radius_m) in the READY body and
+# the group record. No alert, no hold, never ODM control: on 11/29 the readings
+# scattered -1.4 .. +0.4 m on DSMs the structures confirm to ~0.1 m (targets on
+# boulders, smoothed in the snow DSM). Kept to learn whether each target's offset
+# is stable between flights. The CSVs are the fall 2026 GCP surveys (EPSG:6342,
+# ellipsoidal), copied from data/dem and uas_work.
+[gcp_check.profwidow]
+csv      = "/home/avachain/data/static/Professor_PTC/gcps/ProfWidowGCPs_20261019.csv"
+radius_m = 0.25
+
+[gcp_check.sisters]
+csv      = "/home/avachain/data/static/Sisters/gcps/SistersGCPs_20261020.csv"
+radius_m = 0.25

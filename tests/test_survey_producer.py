@@ -757,3 +757,115 @@ sys.exit(5)
     assert body["dsm"].endswith("dsm_frame_shifted.tif") and body["frame_shift"]["enu_m"] == g["frame_shift"]["enu_m"]
     assert body["snow_height"]["p50_m"] == pytest.approx(1.0 + 0.84 - 0.02 * 1.36, abs=0.03)
     assert not alerts
+
+
+# --------- GCP targets on snow flights, record only (Ron, 2026-12-01) ---------
+
+def test_load_gcp_csv_averages_occupations(tmp_path):
+    p = tmp_path / "g.csv"
+    p.write_text("OBJECTID,Layer,gcp_id,X,Y,Elevation\n1,L,PW-01,100.0,200.0,3600.00\n"
+                 "2,L,PW-01,100.2,200.0,3600.02\n3,L, PW-02 ,300.0,400.0,3700.0\n")
+    g = sp.load_gcp_csv(p)
+    assert set(g) == {"PW-01", "PW-02"}
+    assert g["PW-01"] == pytest.approx((100.1, 200.0, 3600.01))
+
+
+def test_dsm_minus_gcps_median_in_radius_and_skips_off_grid(tmp_path):
+    arr = np.full((40, 40), 3600.0, dtype="float32")
+    arr[18:22, 18:22] = 3600.5                       # a boulder under the target
+    dsm = _raster(tmp_path / "d.tif", arr, 1000.0, 2000.0, 0.05, crs="EPSG:326" + "13")
+    cx, cy = 1000.0 + 20 * 0.05, 2000.0 - 20 * 0.05
+    dz = sp.dsm_minus_gcps(dsm, {"A": (cx, cy, 3600.3), "FLAT": (1000.3, 1999.7, 3600.1),
+                                 "OFF": (5000.0, 5000.0, 0.0)}, radius_m=0.05)
+    assert dz["A"] == pytest.approx(0.2, abs=1e-3)   # median of the boulder top, not the flat
+    assert dz["FLAT"] == pytest.approx(-0.1, abs=1e-3)
+    assert "OFF" not in dz
+
+
+def _run_group_env(tmp_path, finder_rc, finder_status):
+    """_deliver_setup + a stand-in process_flight (copies the DSM) and find_gcps."""
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    uas = tmp_path / "uas"
+    (uas / ".venv" / "bin").mkdir(parents=True)
+    (uas / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    (uas / "scripts").mkdir()
+    (uas / "scripts" / "process_flight.py").write_text(f'''
+import json, shutil, sys
+from pathlib import Path
+a = sys.argv
+work = Path(a[a.index("--work") + 1]); work.mkdir(parents=True, exist_ok=True)
+shutil.copy("{dsm}", work / "dsm.tif")
+(work / "qa.json").write_text(json.dumps({{"status": "pass", "final_dsm": str(work / "dsm.tif"),
+    "shift_applied": {{"source": "structures", "enu_m": [0, 0, 0]}},
+    "checks": [{{"name": "images_aligned_ratio", "pass": True}}]}}))
+''')
+    (uas / "scripts" / "find_gcps.py").write_text(f'''
+import json, sys
+from pathlib import Path
+a = sys.argv
+assert Path(a[a.index("--images") + 1]).name == "images"
+out = Path(a[a.index("--out") + 1]); out.mkdir(parents=True, exist_ok=True)
+(out / "gcp_report.json").write_text(json.dumps({{"status": {json.dumps(finder_status)}}}))
+sys.exit({finder_rc})
+''')
+    gcsv = tmp_path / "gcps.csv"
+    # the stand-in DSM is 3601 + 0.02 (x - X0) inside its extent
+    gcsv.write_text(f"gcp_id,X,Y,Elevation\nPW-01,{X0 + 30},{Y0 - 30},{3601 + 0.6 - 0.2}\n"
+                    f"PW-02,{X0 + 40},{Y0 - 40},{3601 + 0.8 + 0.1}\nPW-03,{X0 + 50},{Y0 - 50},3000\n")
+    cfg["paths"].update(uas_pipeline=str(uas), nodeodm_lock=str(tmp_path / "nodeodm.lock"))
+    cfg["process"] = {"rtklib_bin": "/nonexistent"}
+    cfg["gcp_check"] = {"profwidow": {"csv": str(gcsv), "radius_m": 0.25}}
+    cfg["_path"] = tmp_path / "producer.toml"
+    for folder, ts in (("261129_professor_sz_rtk", "20261129133527"), ("261129_widow_sz_rtk", "20261129134826")):
+        d = sp.flight_dir(cfg, folder)
+        (d / "images").mkdir(parents=True)
+        (d / "gnss").mkdir()
+        (d / "images" / f"DJI_{ts}_0001_V.JPG").write_bytes(b"jpg")
+        (d / "gnss" / f"DJI_{ts}_0002_D.MRK").write_text("1\n")
+        sp.write_state(cfg, folder, {"folder": folder, "status": "downloaded", "site": folder.split("_")[1],
+                                     "date": "2026-11-29", "downloaded_at": sp._iso(T0 - dt.timedelta(hours=2))})
+    assert sp.process(cfg, now=T0, launch=False) == 0
+    return cfg
+
+
+def test_gcp_targets_are_recorded_never_alerted(tmp_path, alerts):
+    """Exit 4 (review) still records; only 'ok' targets count; a 0.2 m reading is
+    stored, not alerted, and the survey is delivered as usual."""
+    cfg = _run_group_env(tmp_path, 4, {"PW-01": "ok", "PW-02": {"state": "ok"}, "PW-03": "inconsistent",
+                                       "PW-04": "not-found"})
+    assert sp.run_group(cfg, "261129_profwidow") == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered"
+    ck = g["gcp_check"]
+    assert ck["mode"] == "record_only" and ck["finder_exit"] == 4
+    assert ck["found"] == ["PW-01", "PW-02"] and ck["n"] == 2
+    assert ck["dz_m"]["PW-01"] == pytest.approx(0.2, abs=0.02)
+    assert ck["dz_m"]["PW-02"] == pytest.approx(-0.1, abs=0.02)
+    assert "ok" not in ck and "tolerance_m" not in ck
+    body = json.loads((tmp_path / "Widow" / "surveys" / "261129_Widow_snowHeight.READY").read_text())
+    assert body["gcp_checkpoints"]["dz_m"] == ck["dz_m"]
+    assert not alerts
+
+
+def test_a_failing_finder_never_stops_a_delivery(tmp_path, alerts):
+    cfg = _run_group_env(tmp_path, 1, {})
+    assert sp.run_group(cfg, "261129_profwidow") == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered"
+    assert "find_gcps exit 1" in g["gcp_check"]["error"]
+    assert not alerts
+
+
+def test_groups_without_gcp_check_skip_the_finder(tmp_path, alerts):
+    cfg = _run_group_env(tmp_path, 0, {"PW-01": "ok"})
+    cfg.pop("gcp_check")
+    assert sp.run_group(cfg, "261129_profwidow") == 0
+    assert "gcp_check" not in sp.read_group(cfg, "261129_profwidow")
+
+
+def test_repo_toml_gcp_check_is_record_only():
+    cfg = sp.load_config(REPO / "slopes" / "survey_producer.toml")
+    for group in ("profwidow", "sisters"):
+        c = cfg["gcp_check"][group]
+        assert c["csv"].startswith("/home/avachain/data/static/")
+        assert not {"max_median_dz_m", "min_points", "alert"} & set(c)

@@ -128,6 +128,14 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
   person then decides: `deliver --force-hold "reason"` (recorded) or
   `resolve --skip "reason"`. Dates in `[process] review_dates` are processed
   but always held. Surveys are delivered oldest first per path.
+- **GCP targets, record only** (Ron, 2026-12-01). After ODM the GCP finder
+  looks for the fall-2026 survey targets in the photos, and each one it finds
+  is stored as delivered DSM minus surveyed height (READY body
+  `gcp_checkpoints`, group record `gcp_check`). It never alerts, holds or
+  controls ODM: on 11/29 it found 2–6 targets per flight and they read
+  −1.4 to +0.4 m on DSMs the structures confirm to ~0.1 m (small targets on
+  boulders, smoothed in the snow DSM). The record shows over the coming flights
+  whether each target's offset is stable enough to detect a change.
 - **Cleanup.** Photos and ODM intermediates are deleted 7 days after the chain
   marks every path's survey `DONE` (S3 keeps the photos; the DSM, orthophoto,
   QA and deliveries stay).

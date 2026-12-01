@@ -594,6 +594,11 @@ cron's PATH is `/usr/bin:/bin` and `aws` is in `/usr/local/bin` (the script
 prepends it); `flock -n -o`, so a detached ODM job never holds the tick lock;
 a failing tick alerts once per spell (stamp file in the log dir). The slope
 crons then start the full chain within 10 min of the READY marker.
+The GCP finder runs after ODM in **record-only** mode (`[gcp_check.<group>]`):
+DSM minus surveyed height per target found, stored in the READY body, never
+an alert or a hold. Do not turn it into a check on 11/29's evidence: targets
+read −1.4..+0.4 m on structure-confirmed DSMs, and the finder's own ray
+intersection drops targets far from their survey, so it cannot see an offset.
 
 ## Forecast days, snapshot time, cron time zone
 
