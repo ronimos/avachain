@@ -688,8 +688,9 @@ def load_gcp_csv(path) -> dict:
 
 def dsm_minus_gcps(dsm, gcps: dict, radius_m: float = 0.25) -> dict:
     """id -> median DSM height within radius_m of the point minus its surveyed height (m).
-    Points off the DSM or with no valid cells are left out. The ODM DSM is labelled
-    EPSG:32613 but holds EPSG:6342 numbers: it is indexed by coordinate, never reprojected."""
+    Points off the DSM or with no valid cells are left out. The ODM DSM carries
+    ODM's WGS84 / UTM 13N label but holds EPSG:6342 numbers: it is indexed by
+    coordinate, never reprojected."""
     import numpy as np
     import rasterio
     from rasterio.windows import Window
