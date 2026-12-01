@@ -495,6 +495,8 @@ Design and implement a daily-run operational pipeline that provides continuous h
 
 - [ ] **Feature caching with change detection** — only recompute Meloche features for clusters where HS changed by more than a threshold (e.g., 5 cm) since the last extraction. Cache the previous feature values and diff against the new Zarr snapshot. For daily forward mode, only a fraction of clusters will change meaningfully. Superseded by "Persist Meloche features in Zarr" if that item lands — persisting to Zarr is the cleaner solution.
 
+- [ ] **Skip scenario generation (and runout) after a calm spell** (Ron, 2026-12-01) — when the weather has been calm for a few days, do not generate new release scenarios; the previous set still stands. To decide: what "calm" means (new snow / PSUM, wind loading, temperature or HS change over the last N days, observed and forecast), how many days, whether the forecast days T_1/T_2 count, what the report says on a skipped day (carry the last set forward with its date, or state "no change"), and when to force a fresh set anyway (new survey, calibration change, weekly refresh). Saves the release step and, mostly, the com1DFA runs on three slopes sharing one host. Also see "merge similar releases" (runout dedup beyond identical scenarios).
+
 - [ ] **Partial SNOWPACK rerun** — when correcting after a new survey, only rerun clusters whose SMET files actually changed (i.e., clusters where the gap-filled HS differs from the survey-corrected HS by more than a threshold). Use the existing `CLUSTERS_FILE` filter in `run_snowpack.sh`.
 
 ### NWP forecast mode
