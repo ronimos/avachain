@@ -62,7 +62,8 @@ class TestCronFile:
         cfg = {"cron": {}}
         p = install._producer_crond_path(cfg, Path("/dev/tree"))
         assert p == Path("/dev/tree/cron/avachain-survey_producer")
-        text = install._render_producer_crond(cfg, Path("/dev/tree"), PRODUCER_TOML)
+        # the TOML path is the caller's; everything else derives from the tree
+        text = install._render_producer_crond(cfg, Path("/dev/tree"), Path("/dev/tree/p.toml"))
         assert "/home/avachain" not in text.split("SHELL=")[1]
 
     @pytest.mark.parametrize("bad", [0, 60])
