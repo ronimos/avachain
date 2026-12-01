@@ -80,6 +80,79 @@ The crontab line `install.py` prints already starts with `umask 002;`.
 
 ## 2. The interfaces
 
+### 2.0 Flights → snow height: the ODM survey producer
+
+Since 2026-11-30 (Ron) the snow height is produced on this host by
+`src/avachain/survey_producer.py` with ODM, replacing SiteScan. Its settings
+are in `slopes/survey_producer.toml`; each path's own TOML names its S3 site and
+flight group (`[survey_producer]`). It delivers exactly the files of §2.1, so
+the chain side did not change.
+
+```
+S3 caic-survey-data/avachain/raw/<YYMMDD>_<site>_<sz|full>_rtk/   (Ryan uploads: JPGs + DJI MRK/OBS/NAV/RTK)
+  │ poll: every 10 min (cron), quiet for 20 min, MRK/OBS complete
+  ▼
+work/survey_producer/flights/<folder>/{images,gnss}/          download
+  │ process: wait 60 min for the group's other site, then one ODM job
+  │ (NodeODM, one at a time on the host), never started 21:00–05:00
+  ▼
+work/survey_producer/groups/<YYMMDD>_<group>/                 ODM DSM, frame shift, QA
+  │ deliver: raw DSM − ground DEM per path, survey_check, then READY
+  ▼
+data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
+```
+
+- **Flight groups.** Professor and Widow are flown together and processed as
+  one ODM job (`profwidow`); the Sisters are their own group.
+- **When a flight is picked up.** There is no "upload done" object, so a folder
+  counts as uploaded once nothing in it has changed for `[poll] quiet_minutes`
+  (20). Every photo segment needs its MRK with one line per photo and its OBS;
+  an incomplete folder waits one more quiet period, then is processed anyway
+  with an alert. A group starts `group_wait_minutes` (60) after its last
+  download, so the other site's flight joins the same job; no ODM job starts
+  inside the nightly window (21:00–05:00 local), a running one finishes. From
+  Ryan's last file to `READY` is therefore about 2–2.5 h by day; the slope's
+  survey run then starts within 10 min (§3).
+- **Georeferencing: the RTK base frame** (Ron, 2026-12-01). From 2026-11-29
+  Ryan's base sits on one surveyed point per site, with NAD83(2011)
+  coordinates, but the drone's photo positions come out in ITRF (WGS84) at the
+  flight epoch. The producer skips the CORS PPK and moves the DSM by the frame
+  difference (pyproj time-dependent Helmert at the flight date, about
+  E −1.36 / N +0.49 / U −0.84 m; `[rtk_base.<group>]`). Where the path has
+  fixed structures (Sisters) their measured shift is used and checked against
+  the frame difference, with an alert above 0.5 m (the base moved, or the app
+  changed frame). Professor/Widow have no structures yet: the frame shift is
+  delivered unchecked. Every READY body and group record carries the shift.
+- **Gates.** A failed per-DSM QA check, or a `survey_check` FAIL on the raw
+  difference, puts the group on hold with an alert instead of delivering. A
+  person then decides: `deliver --force-hold "reason"` (recorded) or
+  `resolve --skip "reason"`. Dates in `[process] review_dates` are processed
+  but always held. Surveys are delivered oldest first per path.
+- **Cleanup.** Photos and ODM intermediates are deleted 7 days after the chain
+  marks every path's survey `DONE` (S3 keeps the photos; the DSM, orthophoto,
+  QA and deliveries stay).
+
+**On cron** (Ron, 2026-12-01). `run_survey_producer.sh` runs poll → process →
+cleanup every 10 min, around the clock, from the deployed tree, as `ron` (whose
+AWS profile it uses). `install.py --survey-producer` writes the cron file from
+the TOML's `[cron]`; install it like the slopes' (§3):
+
+```bash
+python install.py --survey-producer
+sudo install -m 644 -o root -g root /home/avachain/cron/avachain-survey_producer /etc/cron.d/avachain-survey_producer
+```
+
+It takes `flock -n` on `logs/survey_producer/.cron_survey_producer.lock`, so a
+tick still downloading makes the next one skip; the detached ODM job does not
+hold that lock. The script puts `/usr/local/bin` (the `aws` CLI) on cron's
+PATH. A failing step alerts once per failing spell, not every tick. Logs:
+`logs/survey_producer/cron_survey_producer.log` (ticks) and
+`work/survey_producer/groups/<id>/run.log` (ODM and delivery). State:
+
+```bash
+python src/avachain/survey_producer.py --config slopes/survey_producer.toml status
+```
+
 ### 2.1 Survey → chain (survey processing → snowpack)
 
 **The producer delivers two files in `data/surveys/snow_height/<path>/`:**
@@ -97,15 +170,12 @@ Professor the geoid separation is −12.42 m (GEOID18), so a snow DSM with a
 geoid applied, differenced against the ellipsoidal ground, reads about 12 m
 of snow everywhere. For each survey the producer:
 
-- processes the snow DSM with the same SiteScan output setting as the ground
-  DEM: horizontal NAD83(2011) UTM 13N, vertical ellipsoidal, no geoid;
-- uses the same control as the ground DEM: the 2026-10 GCPs and the local
-  base station, not last season's distant base or the Kremmling CORS;
-- differences against the path's current ground DEM
-  (`static/<path>/terrain/…-ellipsoid.tif`), never against last season's
-  surfaces or 3DEP;
-- reports any change (receiver, base, SiteScan version or license, geoid
-  setting) before delivering, so the change can be checked first.
+The producer (§2.0 below) keeps it that way: the snow DSM is in NAD83(2011)
+UTM 13N with ellipsoidal heights, the same as the ground DEM, it is differenced
+against the path's current ground DEM (`static/<path>/terrain/…-ellipsoid.tif`),
+never against last season's surfaces or 3DEP, and any change in how the drone
+is positioned (base point, app setting, receiver) needs a new `[rtk_base]` entry
+before it is trusted.
 
 **The chain checks this on every survey** (`survey_check.py`, Step 0 of
 `run_<path>.sh`, before any state changes). Surveys don't reach the road, and
@@ -324,6 +394,32 @@ date.
    at 03:00 local, partial if need be). Days not run yet show as "still
    running", and the viewer is built once at the end.
 
+**Fewer com1DFA runs for the same forecast** (`runout_step.merge_view`). The
+published set is never changed; the runout reads a merged view of it in its
+work tree.
+- **Identical scenarios run once** (Ron, 2026-11-18). With the distance caps
+  off, the size factors often give byte-identical releases. Each group of
+  identical runout inputs runs once with the group's summed
+  `scenario_probability`; its `params.json` lists `merged_scenarios`.
+- **Near-identical releases run twice** (Ron, 2026-12-01, deployed 12-01).
+  When the slab propagates, different triggers converge on one slab. A
+  scenario joins a group when everything else the runout reads is identical
+  and the releases match at IoU ≥ 0.98 and volume ratio ≥ 0.98
+  (`[runout] merge_near`, default on; `merge_near_release_iou`,
+  `merge_near_volume_ratio`). The group runs its first two distinct inputs,
+  each with half the group's weight (`near_runs`, `weight_share`,
+  `near_merged` in `params.json`). Depth percentiles never merge.
+- **What changes and what does not.** Every weighted product (probabilities,
+  road and reference-point results, `ensemble_weight_total`) is the same for
+  identical merges. For near merges, Jan 18 moved P ≥ 0.5 by +1.3 % in area and
+  146 m² of ~69 000 by more than 0.2. Counts change: `n_scenarios`,
+  `n_reached` and the unweighted fraction count distinct runs.
+- **Effect.** Jan 18: 75 model scenarios → 6 runs, 45 shots → 6. The 12-01 survey
+  sets: Professor 390 → 51 runs, Widow 225 → 81, Sisters 493 → 181 (the
+  Sisters run only the shot locations, which never near-merge). Quiet nightly
+  sets of fallback rectangles hardly merge; skipping generation after a calm
+  spell is the open item for those (`docs/TODO.md`).
+
 An empty release set (`status: "no_scenarios"`) needs no sims: the report says
 why there is no forecast.
 
@@ -378,6 +474,14 @@ cron reads only root-owned files there, and skips symlinks and names with a
 dot, so it must be a copy, and it must be reinstalled after every
 `install.py`. Edit the TOML, never the installed file. Keep no avachain lines in
 personal crontabs, or the jobs run twice.
+
+The survey producer has its own file, `/etc/cron.d/avachain-survey_producer`
+(§2.0), written by `install.py --survey-producer`. Together they make the chain
+event-driven for surveys: a flight uploaded at any hour is processed and
+delivered by the producer, and the slope's 10-minute poll starts the full
+survey run (snowpack, scenarios, runout, report) as soon as the `READY`
+lands; the nightly runs on its schedule otherwise and waits for a survey run
+holding the lock.
 
 A survey run restarts from the previous survey's state. A daily run restarts
 from the daily anchor, never from a forecast state.
@@ -449,7 +553,13 @@ in §2.1. Nothing else is needed.
 
 ---
 
-## 5. Status and open items (2026-11-01)
+## 5. Status and open items (2026-11-01; updated 2026-12-01)
+
+- **2026-12-01.** The ODM survey producer runs from cron in the deployed tree
+  (§2.0; it ran from a temporary loop since 11-30), with the RTK base frame
+  shift from 2026-11-29. The runout's near-identical merge is deployed (§2.6).
+  Open: fixed structures or RTK checkpoints at Professor/Widow, so their frame
+  shift is checked as the Sisters' is.
 
 - **Installed 2026-11-01** from `main` into `code/avachain`. The rehearsal
   (`scratch/ron/rehearsal/`) and the Feb soak (`scratch/ron/rehearsal_soak/`)

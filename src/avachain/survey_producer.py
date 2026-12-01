@@ -52,8 +52,11 @@ written, delivery refuses when:
 The TIF is written under a temporary name and renamed, then the READY is
 written. The chain keeps the READY body under ``ready``.
 
-Processing (ODM via uas_pipeline under the shared NodeODM lock) is the next step
-and is not here yet.
+process / run-group run ODM (uas_pipeline's process_flight.py under the shared
+NodeODM lock) on one flight group at a time, apply the RTK base frame shift
+([rtk_base]) and deliver. cron runs poll, process and cleanup every 10 min
+through run_survey_producer.sh (install.py --survey-producer; docs/deployment.md
+2.0).
 """
 from __future__ import annotations
 
