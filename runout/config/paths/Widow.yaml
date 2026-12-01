@@ -7,7 +7,7 @@ display:
   subtitle: Loveland Pass, US-6
   highway: US-6
   caveats:
-    - "τ₀ = 125 Pa is inherited from Little Professor, where it was fitted to a single avalanche (2026-01-18). It has not been tested at Widow."
+    - "τ₀ = 150 Pa is inherited from Little Professor, where it was fitted to a single avalanche (2026-01-18). It has not been tested at Widow."
     - "The release model's calibration (2026-11-17.1) was transferred from Little Professor, not fitted here."
     - "Under the forest the ground surface is USGS 3DEP lidar (2016), lifted into the drone survey's frame; the drone surface (2026-10-18) is used everywhere else. The forest layer is drone canopy taller than 2 m."
     - "Entrainment depth comes from the release side's scour_depth.tif, which covers only the path. Outside it the flow entrains nothing."

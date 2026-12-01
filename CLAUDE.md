@@ -732,7 +732,7 @@ avalanches occur, under these rules:
 - **Jan 18 is a calibration target and a regression test, not evidence of
   skill.** Never report Jan 18 IoU as validation once a value was fitted to it.
   The report carries a caveat line for the release model, like the one for the
-  runout's τ₀ = 125 Pa (itself already fitted to Jan 18).
+  runout's τ₀ = 150 Pa (itself fitted to Jan 18; 125 until 2026-12-01).
 - **A no-event day says nothing about release area** (Ron, 2026-11-09; this
   replaced "the no-event days are part of every fit", which scored the
   no-event E[area] against its baseline). A day passes without an avalanche

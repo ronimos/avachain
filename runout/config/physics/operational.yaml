@@ -26,9 +26,19 @@ com1dfa:
 friction:
   mu: null
   xi: null
-  tau0: 125                      # Pa. Fit to 2026-01-18, vertical depths.
-                                 # Refit under slope-normal is the first
-                                 # calibration job of the season.
+  tau0: 150                      # Pa. Ron 2026-12-01 (was 125, fit to
+                                 # 2026-01-18 with vertical depths). Refit
+                                 # slope-normal: the observed Jan 18 release
+                                 # (5 810 m2, 0.36 m = 0.45 m vertical x cos 38)
+                                 # vs the observed outline + toe, operational
+                                 # physics, rule-B entrainment: IoU / toe error
+                                 # at 0.1 m: 125 0.63 / +76 m, 150 0.71 / +32 m,
+                                 # 200 0.74 / -9 m (scratch/ron/runout_calib_1201).
+                                 # 150 is the low end of the 150-200 plateau.
+                                 # One event: calibration, not validation. The
+                                 # forecast overreach is release DEPTH (model
+                                 # P50 1.38 m: +487 m at 125, +319 m even at
+                                 # 300), to be fixed on the release side.
   sources:
     mu: fixed
     xi: fixed
