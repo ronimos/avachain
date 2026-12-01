@@ -617,3 +617,143 @@ def test_hand_delivery_records_the_group_so_process_skips_it(tmp_path):
     assert sp.deliver(cfg, D, "profwidow", dsm, qa, flights=["261129_professor_sz_rtk"]) == 0
     g = sp.read_group(cfg, "261129_profwidow")
     assert g["status"] == "delivered" and g["flights"] == ["261129_professor_sz_rtk"]
+
+
+# --------- RTK base frame (Ron, 2026-12-01) ---------
+#
+# From 11/29 the RTK base sits on a surveyed point whose coordinates are ITRF at
+# the current epoch: the DSM is off from NAD83(2011) by the frame difference only.
+
+RTK_BASE = {"from_date": "2026-11-29", "frame_epsg": 7912, "max_structure_diff_m": 0.5}
+
+
+def test_frame_shift_is_the_itrf_nad83_difference_at_loveland():
+    """11/29: Sisters structures -1.12/+0.44/-0.75, Prof/Widow PPK -1.35/+0.46/-0.56 and -1.42/+0.38/-0.68."""
+    e, n, u = sp.frame_shift_enu(X0, Y0, 7912, D)
+    assert e == pytest.approx(-1.36, abs=0.03)
+    assert n == pytest.approx(0.50, abs=0.03)
+    assert u == pytest.approx(-0.84, abs=0.03)
+    # time-dependent: the plate moves ~2 cm/yr against ITRF, so a decade apart differs
+    e10, n10, _ = sp.frame_shift_enu(X0, Y0, 7912, dt.date(2016, 11, 29))
+    assert 0.05 < np.hypot(e - e10, n - n10) < 0.5
+
+
+def test_rtk_base_applies_from_its_date_and_skips_the_cors_ppk(tmp_path):
+    cfg = sp.load_config(REPO / "slopes" / "survey_producer.toml")
+    assert sp.rtk_base(cfg, "profwidow", "2026-11-29")["frame_epsg"] == 7912
+    assert sp.rtk_base(cfg, "sisters", "2026-11-24") is None            # self-surveyed base that day
+    inp = {"flight": Path("/f"), "ground": Path("/g.vrt"), "polygon": Path("/p.geojson"), "structures": None}
+    g = {"id": "x", "date": "2026-11-29", "group": "profwidow", "flights": []}
+    assert "--no-gnss-shift" in sp.process_flight_cmd(cfg, g, inp, Path("/w"))
+    g.update(date="2026-11-24", group="sisters")
+    assert "--no-gnss-shift" not in sp.process_flight_cmd(cfg, g, inp, Path("/w"))
+
+
+def test_translate_dsm_moves_the_grid_and_the_values(tmp_path):
+    _, dsm = _planes(tmp_path)
+    sp.translate_dsm(dsm, tmp_path / "t.tif", [-1.36, 0.5, -0.84])
+    with rasterio.open(dsm) as a, rasterio.open(tmp_path / "t.tif") as b:
+        assert b.transform.c == pytest.approx(a.transform.c + 1.36)
+        assert b.transform.f == pytest.approx(a.transform.f - 0.5)
+        assert b.crs == a.crs and b.nodata == a.nodata
+        va, vb = a.read(1), b.read(1)
+        ok = va != a.nodata
+        assert np.allclose(vb[ok], va[ok] + 0.84, atol=1e-3)
+        assert (vb[~ok] == b.nodata).all()                   # holes stay holes
+
+
+def _poly(tmp_path):
+    p = tmp_path / "paths.geojson"
+    p.write_text(json.dumps({"type": "FeatureCollection", "features": [{"type": "Feature", "properties": {},
+                 "geometry": {"type": "Polygon", "coordinates": [[[X0, Y0], [X0 + 50, Y0], [X0 + 50, Y0 - 50],
+                                                                   [X0, Y0 - 50], [X0, Y0]]]}}]}))
+    return p
+
+
+def test_apply_frame_shift_structures_are_checked_not_replaced(tmp_path):
+    qa = {"shift_applied": {"source": "structures"}, "structures": {"shift_enu_m": [-1.118, 0.435, -0.746]},
+          "checks": []}
+    fs, chk = sp.apply_frame_shift(RTK_BASE, qa, _poly(tmp_path), D, tmp_path)
+    assert fs is None and chk["ok"] and max(abs(v) for v in chk["diff_m"]) < 0.3
+    qa["structures"]["shift_enu_m"] = [-0.46, 0.42, -0.44]               # 11/24, self-surveyed base
+    _, chk = sp.apply_frame_shift(RTK_BASE, qa, _poly(tmp_path), D, tmp_path)
+    assert not chk["ok"]
+
+
+def test_apply_frame_shift_translates_an_unshifted_dsm_only(tmp_path):
+    _, dsm = _planes(tmp_path)
+    qa = {"final_dsm": str(dsm), "shift_applied": {"source": None, "enu_m": None},
+          "checks": [{"name": "gcps_used", "pass": False}]}
+    fs, chk = sp.apply_frame_shift(RTK_BASE, qa, _poly(tmp_path), D, tmp_path)
+    assert chk is None and fs["source"] == "rtk_base_frame" and Path(fs["dsm"]).exists()
+    assert fs["from_dsm"] == str(dsm) and fs["enu_m"][2] == pytest.approx(-0.84, abs=0.03)
+    qa["checks"] = [{"name": "gcps_used", "pass": True}]                  # GCPs georeference it
+    assert sp.apply_frame_shift(RTK_BASE, qa, _poly(tmp_path), D, tmp_path) == (None, None)
+
+
+def test_frame_shift_replaces_gcps_and_gnss_in_the_gate_but_nothing_else():
+    qa = {"shift_applied": {"source": None}, "checks": [
+        {"name": "gcps_used", "pass": False}, {"name": "gnss_shift", "pass": False},
+        {"name": "path_polygon_coverage", "pass": False}, {"name": "negative_fraction", "pass": False}]}
+    fs = {"source": "rtk_base_frame"}
+    assert sp.crosscheck_problem(qa) and sp.crosscheck_problem(qa, fs) is None
+    assert sp.dsm_checks_failed(qa) == ["gcps_used", "gnss_shift"]
+    assert sp.dsm_checks_failed(qa, fs) == []
+    qa["checks"].append({"name": "reprojection_error_px", "pass": False})
+    assert sp.dsm_checks_failed(qa, fs) == ["reprojection_error_px"]
+
+
+def test_deliver_with_a_frame_shift_records_it(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    q = json.loads(qa.read_text())
+    q["shift_applied"] = {"source": None, "enu_m": None}
+    q["checks"] = [{"name": "images_aligned_ratio", "pass": True}, {"name": "gcps_used", "pass": False}]
+    qa.write_text(json.dumps(q))
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 5                  # raw RTK offset: held
+    fs, _ = sp.apply_frame_shift(RTK_BASE, q, _poly(tmp_path), D, tmp_path)
+    assert sp.deliver(cfg, D, "profwidow", Path(fs["dsm"]), qa, frame_shift=fs) == 0
+    body = json.loads((tmp_path / "Widow" / "surveys" / "261129_Widow_snowHeight.READY").read_text())
+    assert body["frame_shift"]["enu_m"] == fs["enu_m"] and body["forced_on_hold"] is None
+    # DSM = DEM + 1 m on a 2 % ramp in x: +0.84 m up, and 1.36 m east puts lower ground under it
+    assert body["snow_height"]["p50_m"] == pytest.approx(1.0 + 0.84 - 0.02 * 1.36, abs=0.03)
+    assert sp.read_group(cfg, "261129_profwidow")["frame_shift"]["dsm"] == fs["dsm"]
+
+
+def test_run_group_with_rtk_base_delivers_the_frame_shifted_dsm(tmp_path, alerts):
+    """Professor/Widow from 11/29: no GCPs, no structures, CORS PPK skipped -> frame shift, delivered."""
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    uas = tmp_path / "uas"
+    (uas / ".venv" / "bin").mkdir(parents=True)
+    (uas / ".venv" / "bin" / "python").symlink_to(sys.executable)
+    (uas / "scripts").mkdir()
+    (uas / "scripts" / "process_flight.py").write_text(f'''
+import json, shutil, sys
+from pathlib import Path
+a = sys.argv
+assert "--no-gnss-shift" in a and "--no-structures" in a
+work = Path(a[a.index("--work") + 1]); work.mkdir(parents=True, exist_ok=True)
+shutil.copy("{dsm}", work / "dsm.tif")
+(work / "qa.json").write_text(json.dumps({{"status": "hold", "final_dsm": str(work / "dsm.tif"),
+    "shift_applied": {{"source": None, "enu_m": None}},
+    "checks": [{{"name": "images_aligned_ratio", "pass": True}}, {{"name": "gcps_used", "pass": False}},
+               {{"name": "path_polygon_coverage", "pass": False}}]}}))
+sys.exit(5)
+''')
+    cfg["paths"].update(uas_pipeline=str(uas), nodeodm_lock=str(tmp_path / "nodeodm.lock"))
+    cfg["process"] = {"rtklib_bin": "/nonexistent"}
+    cfg["rtk_base"] = {"profwidow": dict(RTK_BASE)}
+    cfg["_path"] = tmp_path / "producer.toml"
+    for folder in ("261129_professor_sz_rtk", "261129_widow_sz_rtk"):
+        d = sp.flight_dir(cfg, folder)
+        (d / "images").mkdir(parents=True)
+        (d / "gnss").mkdir()
+        sp.write_state(cfg, folder, {"folder": folder, "status": "downloaded", "site": folder.split("_")[1],
+                                     "date": "2026-11-29", "downloaded_at": sp._iso(T0 - dt.timedelta(hours=2))})
+    assert sp.process(cfg, now=T0, launch=False) == 0
+    assert sp.run_group(cfg, "261129_profwidow") == 0
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered" and g["frame_shift"]["source"] == "rtk_base_frame"
+    body = json.loads((tmp_path / "Professor_PTC" / "surveys" / "261129_Professor_PTC_snowHeight.READY").read_text())
+    assert body["dsm"].endswith("dsm_frame_shifted.tif") and body["frame_shift"]["enu_m"] == g["frame_shift"]["enu_m"]
+    assert body["snow_height"]["p50_m"] == pytest.approx(1.0 + 0.84 - 0.02 * 1.36, abs=0.03)
+    assert not alerts

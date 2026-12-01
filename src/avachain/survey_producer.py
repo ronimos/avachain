@@ -80,7 +80,12 @@ NODATA = -9999.0
 UPLOAD_DONE = "UPLOAD_DONE"
 # qa.json checks computed against process_flight's single --snow-off DEM: not valid
 # for every path of a combined job, so they do not gate delivery (reported only).
-DEM_CHECKS = ("negative_fraction", "filled_fraction")
+# Checks process_flight takes against its own snow height on the group's ground VRT.
+# On a combined job they mix the paths (and, before a frame shift, carry the raw
+# RTK offset), so per-path survey_check on the delivered difference is the gate.
+DEM_CHECKS = ("negative_fraction", "filled_fraction", "path_polygon_coverage")
+# What a known-frame RTK base replaces: no GCPs, and no CORS PPK shift (it is skipped).
+FRAME_REPLACES = ("gcps_used", "gnss_shift")
 
 _REPO = Path(__file__).resolve().parent.parent.parent
 
@@ -540,14 +545,114 @@ def sha256(path) -> str:
     return h.hexdigest()
 
 
+# --------- RTK base frame ---------
+#
+# From 2026-11-29 Ryan sets the RTK base up on one surveyed point per site (one at
+# Sisters, one for Professor/Widow) and uses it for every flight. The drone's RTK
+# photo positions, and so the ODM DSM, are then in the frame of that point's
+# coordinates, which is ITRF (WGS84) at the current epoch, not NAD83(2011): on
+# 11/29 the Sisters structures put the DSM at E -1.12 N +0.44 U -0.75 m, the two
+# usable PPK solutions at Prof/Widow at -1.35/+0.46/-0.56 and -1.42/+0.38/-0.68,
+# and ITRF2014 @ 2026.91 - NAD83(2011) here is -1.36/+0.49/-0.84. The CORS PPK
+# behind the GNSS shift (cobk, 19.5 km, 0-22 % fixed) is worse than that, so it
+# is skipped (--no-gnss-shift) and the DSM is translated by the computed frame
+# difference instead (Ron, 2026-12-01). Where structures exist (Sisters) they
+# still supply the shift, and the frame difference is checked against them.
+
+def rtk_base(cfg, group, date) -> Optional[dict]:
+    """The ``[rtk_base.<group>]`` table when it covers this flight date, else None."""
+    b = (cfg.get("rtk_base") or {}).get(group)
+    if not b:
+        return None
+    d = date if isinstance(date, dt.date) else dt.date.fromisoformat(str(date))
+    return b if d >= dt.date.fromisoformat(str(b["from_date"])) else None
+
+
+def decimal_year(d: dt.date) -> float:
+    n = (dt.date(d.year + 1, 1, 1) - dt.date(d.year, 1, 1)).days
+    return d.year + (d.timetuple().tm_yday - 0.5) / n
+
+
+def frame_shift_enu(x: float, y: float, frame_epsg: int, date: dt.date, h: float = 3600.0) -> list:
+    """(frame - NAD83(2011)) at EPSG:6342 (x, y), in metres, as [E, N, U] on the 6342 grid.
+
+    This is the DSM's offset (RTK - truth, the sign of qa.json shifts) when the RTK
+    base coordinates are in ``frame_epsg`` (geographic 3D). The time-dependent
+    Helmert needs the epoch; a ballpark (null) transform is refused. h only
+    matters at the ppb level.
+    """
+    from pyproj import Transformer
+    from pyproj.transformer import TransformerGroup
+    to_geo = Transformer.from_crs("EPSG:6342", "EPSG:6318", always_xy=True)
+    lon, lat = to_geo.transform(x, y)
+    tg = TransformerGroup("EPSG:6319", f"EPSG:{int(frame_epsg)}", always_xy=True, allow_ballpark=False)
+    if not tg.transformers:
+        raise RuntimeError(f"no non-ballpark NAD83(2011) -> EPSG:{frame_epsg} transformation in PROJ")
+    lon2, lat2, h2, _ = tg.transformers[0].transform(lon, lat, h, decimal_year(date))
+    x2, y2 = to_geo.transform(lon2, lat2, direction="INVERSE")
+    return [round(x2 - x, 4), round(y2 - y, 4), round(h2 - h, 4)]
+
+
+def translate_dsm(src_path, dst_path, enu) -> None:
+    """dst = src moved by -enu: the grid origin by (-E, -N), every value by -U. Nothing resampled."""
+    import numpy as np
+    import rasterio
+    from affine import Affine
+    e, n, u = enu
+    with rasterio.open(src_path) as src:
+        prof = src.profile.copy()
+        t = src.transform
+        prof.update(transform=Affine(t.a, t.b, t.c - e, t.d, t.e, t.f - n), compress="deflate",
+                    predictor=3, tiled=True, blockxsize=512, blockysize=512, BIGTIFF="IF_SAFER")
+        tmp = Path(dst_path).with_name(f".{Path(dst_path).name}.partial")
+        with rasterio.open(tmp, "w", **prof) as dst:
+            for _, w in src.block_windows(1):
+                a = src.read(1, window=w)
+                ok = np.isfinite(a) if src.nodata is None else (a != src.nodata) & np.isfinite(a)
+                dst.write(np.where(ok, a - u, a).astype(prof["dtype"]), 1, window=w)
+        os.replace(tmp, dst_path)
+
+
+def apply_frame_shift(base: dict, qa: dict, polygon: Path, date: dt.date, out_dir: Path) -> tuple:
+    """@returns (frame_shift record for deliver or None, check record or None).
+
+    Structures shift applied (Sisters): delivered as is; the check compares it to
+    the frame difference. No shift and no GCPs: the DSM is translated by the frame
+    difference and the record says so.
+    """
+    from shapely.geometry import shape
+    from shapely.ops import unary_union
+    geo = json.loads(Path(polygon).read_text())
+    c = unary_union([shape(f["geometry"]) for f in geo["features"]]).centroid
+    enu = frame_shift_enu(c.x, c.y, base["frame_epsg"], date)
+    rec = {"source": "rtk_base_frame", "frame_epsg": int(base["frame_epsg"]),
+           "epoch": round(decimal_year(date), 3), "enu_m": enu, "at_6342": [round(c.x, 1), round(c.y, 1)],
+           "base_from_date": str(base["from_date"])}
+    checks = {k["name"]: k for k in qa.get("checks", [])}
+    src = (qa.get("shift_applied") or {}).get("source")
+    if src == "structures":
+        st = (qa.get("structures") or {}).get("shift_enu_m")
+        diff = [round(a - b, 3) for a, b in zip(st, enu)]
+        tol = float(base.get("max_structure_diff_m", 0.5))
+        return None, {**rec, "structures_enu_m": st, "diff_m": diff, "tolerance_m": tol,
+                      "ok": max(abs(v) for v in diff) <= tol}
+    if src is None and not checks.get("gcps_used", {}).get("pass"):
+        out = Path(out_dir) / "dsm_frame_shifted.tif"
+        translate_dsm(qa["final_dsm"], out, enu)
+        return {**rec, "dsm": str(out), "from_dsm": qa["final_dsm"]}, None
+    return None, None
+
+
 # --------- Deliver ---------
 
-def dsm_checks_failed(qa: dict) -> list:
-    """Failed qa.json checks that hold for the whole DSM (not DEM_CHECKS)."""
-    return [c["name"] for c in qa.get("checks", []) if not c.get("pass") and c["name"] not in DEM_CHECKS]
+def dsm_checks_failed(qa: dict, frame_shift: Optional[dict] = None) -> list:
+    """Failed qa.json checks that hold for the whole DSM (not DEM_CHECKS, and not
+    FRAME_REPLACES when a frame shift georeferences the DSM)."""
+    skip = DEM_CHECKS + (FRAME_REPLACES if frame_shift else ())
+    return [c["name"] for c in qa.get("checks", []) if not c.get("pass") and c["name"] not in skip]
 
 
-def crosscheck_problem(qa: dict) -> Optional[str]:
+def crosscheck_problem(qa: dict, frame_shift: Optional[dict] = None) -> Optional[str]:
     """Why the DSM's georeferencing is not independently confirmed, or None.
 
     A GNSS (PPK) shift alone is not trusted (uas_work, 2026-11-30): a float
@@ -556,7 +661,14 @@ def crosscheck_problem(qa: dict) -> Optional[str]:
     Sisters, EC01 was 5.6 m off vertically with IQR U 0.31 m and would have passed
     shift_ok. So a GNSS shift needs the structures check after it to pass. A
     structures shift, or GCPs in the bundle, stands on its own.
+
+    A frame shift (``[rtk_base]``: the drone RTK positions come from a base on a
+    surveyed point, so the DSM is off from NAD83(2011) by the frame difference
+    only) stands on its own too (Ron, 2026-12-01, for Professor/Widow, which have
+    no structures).
     """
+    if frame_shift:
+        return None
     checks = {c["name"]: c for c in qa.get("checks", [])}
     passed = lambda n: n in checks and checks[n].get("pass")
     if passed("gcps_used"):
@@ -606,8 +718,13 @@ def order_problem(cfg_slope, date: dt.date) -> Optional[str]:
 
 
 def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, flights=(),
-            force_hold: Optional[str] = None, dry_run=False, force_check=False) -> int:
-    """Deliver one flight group's survey to every path in it. @returns exit code."""
+            force_hold: Optional[str] = None, dry_run=False, force_check=False,
+            frame_shift: Optional[dict] = None) -> int:
+    """Deliver one flight group's survey to every path in it. @returns exit code.
+
+    @param frame_shift: the record from apply_frame_shift; ``dsm`` is then its
+                        translated DSM. It replaces GCPs / the GNSS shift in the gate.
+    """
     from config import ProjectConfig
     import survey_check
 
@@ -625,8 +742,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
     if not qa.get("checks"):
         print(f"{qa_path} has no checks: not a process_flight QA record")
         return 2
-    failed = dsm_checks_failed(qa)
-    xc = crosscheck_problem(qa)
+    failed = dsm_checks_failed(qa, frame_shift)
+    xc = crosscheck_problem(qa, frame_shift)
     if (failed or xc) and not force_hold:
         print(f"QA held on {failed or ''}{'; ' if failed and xc else ''}{xc or ''}: not delivered. "
               "A person decides; deliver anyway with --force-hold \"reason\".")
@@ -688,7 +805,7 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
                             "n_objects": (s or {}).get("n_objects")} for f, s in flight_states.items()},
             "dsm": str(dsm), "dem": str(sc.dem_path), "qa_json": str(qa_path), "source_copy": src_copy,
             "qa": _qa_summary(qa), "uas_pipeline_commit": _uas_commit(cfg),
-            "forced_on_hold": force_hold, "snow_height": stats, "survey_check": chk,
+            "forced_on_hold": force_hold, "frame_shift": frame_shift, "snow_height": stats, "survey_check": chk,
             "tif_sha256": sha256(staged),
         }
         if dry_run:
@@ -714,7 +831,7 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
         g = read_group(cfg, gid) or {"id": gid, "date": date.isoformat(), "group": group,
                                      "flights": sorted(flights), "started": _iso(dt.datetime.now(dt.timezone.utc)),
                                      "reason": "delivered by hand"}
-        g.update(status="delivered", forced_on_hold=force_hold,
+        g.update(status="delivered", forced_on_hold=force_hold, frame_shift=frame_shift,
                  delivered=_iso(dt.datetime.now(dt.timezone.utc)))
         write_group(cfg, gid, g)
     return 0
@@ -930,6 +1047,8 @@ def process_flight_cmd(cfg, g, inp, work) -> list:
             cmd += ["--select-set", *pr["select_set"]]
     s = inp.get("structures")
     cmd += (["--structures", s["csv"], "--structures-ref", s["ref"]] if s else ["--no-structures"])
+    if rtk_base(cfg, g["group"], d):
+        cmd += ["--no-gnss-shift"]      # the frame shift replaces the CORS PPK (Ron, 2026-12-01)
     return cmd
 
 
@@ -954,6 +1073,21 @@ def run_group(cfg, gid) -> int:
             pf = subprocess.run(cmd, env=env, cwd=str(cfg["paths"]["uas_pipeline"])).returncode
         g.update(process_flight_rc=pf, finished=_iso(dt.datetime.now(dt.timezone.utc)))
         qa = work / "qa.json"
+        base = rtk_base(cfg, g["group"], g["date"]) if qa.exists() and pf in (0, 5) else None
+        fs = None
+        if base:
+            fs, fcheck = apply_frame_shift(base, json.loads(qa.read_text()), inp["polygon"],
+                                           dt.date.fromisoformat(g["date"]), work)
+            g.update(frame_shift=fs, frame_check=fcheck)
+            if fcheck and not fcheck["ok"]:
+                # the structures still georeference this survey; the base point or its frame moved
+                _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
+                       f"{gid}: structures disagree with the RTK base frame",
+                       f"Structures shift {fcheck['structures_enu_m']} vs frame difference {fcheck['enu_m']} "
+                       f"(EPSG:{fcheck['frame_epsg']} - NAD83(2011)): {fcheck['diff_m']} m, over "
+                       f"{fcheck['tolerance_m']} m. Delivered on the structures. Did the base point, its "
+                       f"coordinates or their frame change? Paths without structures in [rtk_base] would "
+                       f"be off by this much.\nLog: {g['log']}")
         if pf not in (0, 5) or not qa.exists():
             g["status"], g["reason"] = "failed", f"process_flight exit {pf}"
             _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
@@ -968,26 +1102,28 @@ def run_group(cfg, gid) -> int:
                    f"{g['reason']}: processed but not delivered.\n\nQA: "
                    f"{json.dumps(_qa_summary(q), indent=1)[:3000]}\n\nDeliver: survey_producer.py --config "
                    f"{cfg['_path']} deliver --date {g['date']} --group {g['group']} --qa {qa} --flights "
-                   f"{' '.join(g['flights'])} [--force-hold \"reason\"]\nOr drop it: survey_producer.py "
+                   f"{' '.join(g['flights'])}{' --frame-shifted' if fs else ''} [--force-hold \"reason\"]\n"
+                   f"Or drop it: survey_producer.py "
                    f"--config {cfg['_path']} resolve --id {gid} --skip \"reason\"\nLog: {g['log']}")
             rc = 5
         else:
-            d = deliver(cfg, dt.date.fromisoformat(g["date"]), g["group"], None, qa, g["flights"])
+            d = deliver(cfg, dt.date.fromisoformat(g["date"]), g["group"], Path(fs["dsm"]) if fs else None,
+                        qa, g["flights"], frame_shift=fs)
             if d == 0:
                 g["status"] = "delivered"
                 rc = 0
             else:
                 q = json.loads(qa.read_text())
                 g["status"] = "hold"
-                g["reason"] = ("QA held: " + "; ".join(filter(None, [", ".join(dsm_checks_failed(q)),
-                                                                     crosscheck_problem(q)]))) if d == 5 else \
+                g["reason"] = ("QA held: " + "; ".join(filter(None, [", ".join(dsm_checks_failed(q, fs)),
+                                                                     crosscheck_problem(q, fs)]))) if d == 5 else \
                     "delivery refused (order or survey_check); see log"
                 _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
                        f"{gid} on HOLD, not delivered",
                        f"{g['reason']}.\n\nQA: {json.dumps(_qa_summary(q), indent=1)[:3000]}\n\n"
                        f"Deliver anyway: survey_producer.py --config {cfg['_path']} deliver --date "
                        f"{g['date']} --group {g['group']} --qa {qa} --flights {' '.join(g['flights'])} "
-                       f"--force-hold \"reason\"\nOr drop it: survey_producer.py --config {cfg['_path']} "
+                       f"{'--frame-shifted ' if fs else ''}--force-hold \"reason\"\nOr drop it: survey_producer.py --config {cfg['_path']} "
                        f"resolve --id {gid} --skip \"reason\"\nLog: {g['log']}")
                 rc = 5
     except Exception as e:
@@ -1152,6 +1288,8 @@ def main(argv=None) -> int:
     d.add_argument("--flights", nargs="*", default=[], help="S3 flight folders processed")
     d.add_argument("--force-hold", metavar="REASON", help="deliver although QA held; recorded")
     d.add_argument("--force-check", action="store_true", help="deliver although survey_check FAILs")
+    d.add_argument("--frame-shifted", action="store_true",
+                   help="deliver the frame-shifted DSM run-group recorded for this group ([rtk_base])")
     d.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
@@ -1167,8 +1305,18 @@ def main(argv=None) -> int:
         return cleanup(cfg, dry_run=a.dry_run)
     if a.cmd == "resolve":
         return resolve(cfg, a.id, skip=a.skip)
-    return deliver(cfg, a.date, a.group, a.dsm, a.qa, a.flights, a.force_hold, a.dry_run,
-                   a.force_check)
+    fs = None
+    if a.frame_shifted:
+        g = read_group(cfg, group_id(a.date.isoformat(), a.group)) or {}
+        fs = g.get("frame_shift")
+        if not fs:
+            print(f"--frame-shifted: group {a.date} {a.group} has no frame_shift record (run-group writes it)")
+            return 2
+        if a.dsm and Path(a.dsm) != Path(fs["dsm"]):
+            print(f"--frame-shifted delivers {fs['dsm']}; do not pass another --dsm")
+            return 2
+    return deliver(cfg, a.date, a.group, Path(fs["dsm"]) if fs else a.dsm, a.qa, a.flights, a.force_hold,
+                   a.dry_run, a.force_check, frame_shift=fs)
 
 
 if __name__ == "__main__":
