@@ -23,6 +23,16 @@ segment_gap_s = 180
 # Folders dated before this are not snow surveys (the 260922 / 261018 ground flights).
 first_date    = "2026-11-20"
 
+[cron]
+# install.py --survey-producer writes /home/avachain/cron/avachain-survey_producer;
+# install it with sudo into /etc/cron.d (Ron, 2026-12-01: off the temporary loop).
+# Polls S3 around the clock, so a flight is picked up whenever it is uploaded.
+user         = "ron"                 # the AWS profile above is this user's
+timezone     = "America/Denver"
+poll_minutes = 10
+crond_dir    = "/home/avachain/cron"
+logs_dir     = "/home/avachain/logs/survey_producer"
+
 [paths]
 work_dir     = "/home/avachain/work/survey_producer"   # state, downloads, staged deliveries
 uas_pipeline = "/home/avachain/code/uas_pipeline"      # odm-gcp-pipeline branch, own .venv

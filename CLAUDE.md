@@ -567,7 +567,7 @@ scoured clusters.
   just slower) until it is added to `MERGE_LABEL_*`. The published set is
   never written; the view lives in the runout work tree.
 - **Near-identical releases run twice, not 5×** (Ron, 2026-12-01, option 2;
-  dev, not deployed; `runout_step.NEAR_*`, `near_runs`, `[runout] merge_near`,
+  deployed 12-01; `runout_step.NEAR_*`, `near_runs`, `[runout] merge_near`,
   default on). When the slab propagates, the triggers converge on one slab:
   Jan 18's five triggers give release IoU ≥ 0.991, volumes within 1 % and
   com1DFA reach IoU ≥ 0.98. A scenario joins a group at release IoU ≥ 0.98 and
@@ -583,6 +583,17 @@ scoured clusters.
   is NOT similarity merging in general: 12-01 measured that looser thresholds
   cost real probability error for little saving (scratch/ron/merge_similar/).
   Depth percentiles never merge.
+
+## ODM survey producer on cron
+
+`run_survey_producer.sh` (poll, process, cleanup) runs every 10 min from the
+deployed tree via `/etc/cron.d/avachain-survey_producer`, which
+`install.py --survey-producer` writes from `slopes/survey_producer.toml`
+`[cron]` (Ron, 2026-12-01; it replaced a loop in a dev checkout). Three traps:
+cron's PATH is `/usr/bin:/bin` and `aws` is in `/usr/local/bin` (the script
+prepends it); `flock -n -o`, so a detached ODM job never holds the tick lock;
+a failing tick alerts once per spell (stamp file in the log dir). The slope
+crons then start the full chain within 10 min of the READY marker.
 
 ## Forecast days, snapshot time, cron time zone
 
