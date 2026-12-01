@@ -390,7 +390,7 @@ class TestForcedShots:
 # --- identical scenarios run once (Ron, 2026-11-18) ---------------------------
 
 def _scenario(stage, sid, *, depth="d1", poly=((0, 0), (10, 0), (10, 10)), w=0.1,
-              sf=1.0, mu=0.155, density=None, total=None):
+              sf=1.0, mu=0.155, density=None, total=None, extra=None):
     d = stage / "scenarios" / sid
     d.mkdir(parents=True)
     (d / "depth.tif").write_text(depth)
@@ -399,6 +399,7 @@ def _scenario(stage, sid, *, depth="d1", poly=((0, 0), (10, 0), (10, 10)), w=0.1
               "trigger_cluster": 7, "scenario_probability": w}
     if total is not None:
         params["ensemble_weight_total"] = total
+    params.update(extra or {})
     (d / "params.json").write_text(json.dumps(params))
     (d / "release.geojson").write_text(json.dumps({"type": "FeatureCollection", "features": [{
         "type": "Feature",
@@ -505,6 +506,92 @@ class TestMergeIdentical:
         other = _published_set(tmp_path / "b")                # no duplicates
         rs.prepare_tree(rc, {"T_0": other}, "2026-12-05")
         assert (day / "T_0").is_symlink()
+
+
+# --- near-identical releases run once (Ron, 2026-12-01) ------------------------
+
+NEAR = (rs.NEAR_MIN_RELEASE_IOU, rs.NEAR_MIN_VOLUME_RATIO)
+SQ = ((0, 0), (100, 0), (100, 100), (0, 100))
+
+
+def _trig(trigger, vol, poly=SQ, depth="d50", scour=0.0, **kw):
+    """One trigger's release, Jan 18-like: own depth raster bytes, volume and scour."""
+    return dict(poly=poly, depth=f"{depth}-raster-of-{trigger}", w=0.036,
+                extra={"trigger_cluster": trigger, "total_volume_m3": vol, "release_area_m2": 10000.0,
+                       "mean_depth_m": vol / 10000.0, "A_ca_m": 10.0 + trigger, "depth_percentile": 50,
+                       "scour_depth_m": scour, "scour_depth_mid_m": scour}, **kw)
+
+
+class TestMergeNear:
+    def test_jan18_like_triggers_merge_with_their_summed_probability(self, tmp_path):
+        """Five triggers, one slab: IoU 0.99, volumes within 1 %, scour differs (unused with the raster)."""
+        specs = {"scenario_008": _trig(1772, 9588.2, scour=0.0),
+                 "scenario_023": _trig(37, 9484.8, poly=((0, 0), (100, 0), (100, 99.2), (0, 99.2)), scour=0.131),
+                 "scenario_038": _trig(1387, 9483.9, scour=0.0),
+                 "scenario_053": _trig(6402, 9486.7, scour=0.107),
+                 "scenario_068": _trig(565, 9481.5, poly=((0.5, 0), (100, 0), (100, 100), (0.5, 100)))}
+        s = _set(tmp_path, specs)
+        assert [len(g) for g in rs.merge_groups(s)] == [1] * 5             # identical only: nothing
+        view = tmp_path / "view"
+        rs.merge_view(s, view, NEAR)
+        assert sorted(p.name for p in (view / "scenarios").iterdir()) == ["scenario_008"]
+        p = _params(view, "scenario_008")
+        assert p["merged_scenarios"] == sorted(specs)
+        assert p["scenario_probability"] == pytest.approx(5 * 0.036)
+        assert p["near_merged"]["scenario_023"]["release_iou"] == pytest.approx(0.992, abs=1e-3)
+        assert p["near_merged"]["scenario_023"]["scour_depth_m"] == 0.131
+        assert p["scour_depth_m"] == 0.0                                    # the representative's own
+        assert (view / "scenarios" / "scenario_008" / "depth.tif").read_text() == "d50-raster-of-1772"
+        assert handoff.verify(s) == []
+
+    @pytest.mark.parametrize("change, why", [
+        (dict(poly=((0, 0), (100, 0), (100, 95), (0, 95))), "IoU 0.95"),
+        (dict(vol=9300.0), "volume ratio 0.97"),
+        (dict(mu=0.2), "another friction"),
+        (dict(density={"mean_kgm3": 310.0, "std_kgm3": 20.0}), "another density"),
+    ])
+    def test_anything_beyond_the_tolerance_keeps_them_apart(self, tmp_path, change, why):
+        a = _trig(1772, 9588.2)
+        b = _trig(37, change.pop("vol", 9550.0), **{k: v for k, v in change.items() if k == "poly"})
+        b.update({k: v for k, v in change.items() if k != "poly"})
+        s = _set(tmp_path, {"scenario_001": a, "scenario_002": b})
+        assert [len(g) for g in rs.merge_groups(s, NEAR)] == [1, 1], why
+
+    def test_density_std_alone_does_not_keep_them_apart(self, tmp_path):
+        s = _set(tmp_path, {"scenario_001": _trig(1, 9500.0, density={"mean_kgm3": 318.5, "std_kgm3": 21.9}),
+                            "scenario_002": _trig(2, 9490.0, density={"mean_kgm3": 318.5, "std_kgm3": 21.7})})
+        assert [len(g) for g in rs.merge_groups(s, NEAR)] == [2]
+
+    def test_depth_percentiles_stay_apart(self, tmp_path):
+        """P10/P50/P90 of one slab: same footprint, volumes ~0.75 apart -> three runs."""
+        s = _set(tmp_path, {f"scenario_{i:03d}": _trig(1772, v, depth=f"p{pct}")
+                            for i, (pct, v) in enumerate(((10, 7191.0), (50, 9588.0), (90, 12465.0)), 1)})
+        assert [len(g) for g in rs.merge_groups(s, NEAR)] == [1, 1, 1]
+
+    def test_identical_and_near_groups_combine(self, tmp_path):
+        specs = {}
+        n = 0
+        for trig, vol in ((1772, 9588.2), (37, 9484.8)):
+            for sf in SIZE_FACTORS:                      # identical size-factor copies of each trigger
+                n += 1
+                specs[f"scenario_{n:03d}"] = _trig(trig, vol, sf=sf)
+        s = _set(tmp_path, specs)
+        assert [len(g) for g in rs.merge_groups(s)] == [5, 5]
+        assert [len(g) for g in rs.merge_groups(s, NEAR)] == [10]
+        view = tmp_path / "view"
+        rs.merge_view(s, view, NEAR)
+        p = _params(view, "scenario_001")
+        assert sorted(p["near_merged"]) == [f"scenario_{i:03d}" for i in range(6, 11)]   # not the copies
+
+    def test_toml_switch_and_thresholds(self, tmp_path):
+        rc = rs.runout_settings(_toml(tmp_path))
+        assert rs.merge_near(rc) == NEAR
+        assert rs.merge_near({**rc, "merge_near": False}) is None
+        assert rs.merge_near({**rc, "merge_near_release_iou": 0.9}) == (0.9, rs.NEAR_MIN_VOLUME_RATIO)
+        s = _set(tmp_path, {"scenario_001": _trig(1, 9588.2), "scenario_002": _trig(2, 9484.8)})
+        rs.prepare_tree(rc, {"T_0": s}, "2026-12-05")
+        day = tmp_path / "work" / "runout" / "P" / "scen" / "P_profile" / "20261205"
+        assert sorted(p.name for p in (day / "T_0" / "scenarios").iterdir()) == ["scenario_001"]
 
 
 # --- the host's runout queue and the T_0 / later split (Ron, 2026-11-18) -------

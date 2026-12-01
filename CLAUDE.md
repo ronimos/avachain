@@ -566,6 +566,23 @@ scoured clusters.
   may differ inside a group; a new label field keeps scenarios apart (safe,
   just slower) until it is added to `MERGE_LABEL_*`. The published set is
   never written; the view lives in the runout work tree.
+- **Near-identical releases run once too** (Ron, 2026-12-01; dev, not deployed;
+  `runout_step.NEAR_*`, `[runout] merge_near`, default on). When the slab
+  propagates, the triggers converge on one slab: Jan 18's five triggers give
+  release IoU ≥ 0.991, volumes within 1 % and com1DFA reach IoU ≥ 0.98, so
+  15 runs are really 3. A scenario joins a group at release IoU ≥ 0.98 and
+  volume ratio ≥ 0.98 when everything else the runout reads is identical
+  (params outside `NEAR_TOLERATED_PARAMS`, density mean). The group runs with
+  its first scenario's depth raster and `scour_depth_m` (read only when the
+  scour raster is missing); `near_merged` in params.json records each member.
+  This one does change the weighted products: each member's runout is
+  replaced by the representative's, so the margins lose the scatter com1DFA
+  shows under sub-1 % release changes. Jan 18: P≥0.5 area +0.9 %, P>0 −0.8 %,
+  but single margin cells move up to 0.64; 3 000–3 800 m² move > 0.05 and
+  600–1 100 m² > 0.2 whichever trigger represents (two runs per group: 146 m²
+  > 0.2). Ron decides whether that is acceptable before it deploys. It is NOT similarity merging in
+  general: 12-01 measured that looser thresholds cost real probability error
+  for little saving (scratch/ron/merge_similar/). Depth percentiles never merge.
 
 ## Forecast days, snapshot time, cron time zone
 

@@ -24,6 +24,14 @@ evidence for every item in the "Feature-CSV pipeline audit" section below).
   ```
   Validates flow model independently of release geometry.
 
+- [ ] **NEXT (Ron, 2026-12-01): runout calibration against the observed Jan 18 runout.**
+  At calibration 2026-11-17.1 the Jan 18 runout ensemble covers P ≥ 0.5 over ~58 300 m² and P > 0 over ~69 300 m²,
+  against an observed outline of 12 722 m² (`data/validation/260118_observed_runout.geojson`; plot in
+  `/home/avachain/scratch/ron/merge_similar/jan18_design.png`). The 11-11 study found release DEPTH
+  (2.3–4× the observed ~0.45 m) the main cause, not the flow parameters, so separate depth from flow first:
+  a run on the observed release (area + depth) isolates μ/ξ/τ₀ (τ₀ = 125 Pa is already fitted to Jan 18).
+  Calibration rules apply (one or two knobs, TOML, propose then approve; a lock change).
+
 - [ ] **Calibrate com1DFA Voellmy μ/ξ** against Jan 18 runout observation.  
   Current values are **uncalibrated defaults**: μ=0.155 (dry friction), ξ=1500 m/s² (turbulent friction). These are flow dynamics parameters independent of SNOWPACK — SNOWPACK provides release conditions (geometry, depth, density), but μ and ξ govern the flowing avalanche's interaction with the terrain surface (path roughness, confinement, entrainment). They cannot be derived from the snowpack state and must be calibrated empirically against observed runout.  
   **Calibration approach:** run com1DFA with the Jan 18 Meloche-derived release polygon (size_factor=1.00, P50 depth) across a μ/ξ grid, e.g. μ ∈ [0.10, 0.15, 0.20, 0.25, 0.30] × ξ ∈ [1000, 1500, 2000, 2500]. Score each combination against observed deposit extent (debris toe position, lateral spread). Select the (μ, ξ) pair that minimizes runout error. Typical D2 dry slab values on open terrain: μ ≈ 0.15–0.30, ξ ≈ 1000–2500 m/s².  

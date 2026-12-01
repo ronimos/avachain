@@ -18,8 +18,9 @@ venv: AvaFrame 2.1 needs numpy < 2) on it:
        config/{paths,physics,profiles.yaml} -> the repo's runout/config/
        scen/<path_profile>/<YYYYMMDD>/T_n -> each verified release set, or
                                   a merged view of it when scenarios repeat
-                                  the same runout input (merge_view: one run
-                                  per group, with the summed probability)
+                                  the same runout input, or a near-identical
+                                  release (merge_view: one run per group,
+                                  with the summed probability)
      Runout then writes its work tree, logs and products under work_dir and
      publishes report.html etc. to <publish_root>/forecasts/<path_profile>/.
   3. One global lock ([runout] lock_file) for every runout on the host, taken
@@ -79,6 +80,14 @@ def runout_settings(toml_path: Path) -> dict | None:
     out["publish_root"] = rc.get("publish_root") or None
     out["priority"] = int(rc.get("priority", 9))
     return out
+
+
+def merge_near(rc: dict) -> tuple | None:
+    """[runout] merge_near (default on) -> (min release IoU, min volume ratio), or None."""
+    if not rc.get("merge_near", True):
+        return None
+    return (float(rc.get("merge_near_release_iou", NEAR_MIN_RELEASE_IOU)),
+            float(rc.get("merge_near_volume_ratio", NEAR_MIN_VOLUME_RATIO)))
 
 
 SHOTS = "shots"     # analysis_pipeline.SHOT_SET_NAME
@@ -154,8 +163,9 @@ def prepare_tree(rc: dict, sets: dict, cycle_date: str) -> Path:
             old.unlink()
         elif old.is_dir():                      # a merged view (merge_view)
             shutil.rmtree(old)
+    near = merge_near(rc)
     for label, set_dir in sets.items():
-        merge_view(Path(set_dir).resolve(), day / label)
+        merge_view(Path(set_dir).resolve(), day / label, near)
     return cfg_dir
 
 
@@ -202,9 +212,88 @@ def _input_key(scen_dir: Path) -> str:
     return h.hexdigest()
 
 
-def merge_groups(set_dir: Path) -> list[list[Path]]:
+# Near-identical releases run once too (Ron, 2026-12-01). On a day the slab
+# propagates, the triggers converge on one slab: on Jan 18 (calibration
+# 2026-11-17.1) the five triggers give release polygons with IoU >= 0.991 and
+# volumes within 1 %, and their com1DFA reach masks overlap >= 0.98, so the 15
+# distinct runs are really 3 (one per depth percentile). A scenario joins a
+# group when, against the group's first scenario,
+#   - every runout input except the release itself is identical: params other
+#     than the labels above and NEAR_TOLERATED_PARAMS, density.json's mean, and
+#     every other file of the scenario (depth.prj included);
+#   - the release polygons have IoU >= NEAR_MIN_RELEASE_IOU and the release
+#     volumes (total_volume_m3) ratio >= NEAR_MIN_VOLUME_RATIO. The depth
+#     raster is not compared cell by cell: same footprint and volume bound it.
+# NEAR_TOLERATED_PARAMS describe the release (area, depth, volume) or the
+# trigger, or are read by the runout only in fallbacks: scour_depth_m is the
+# entrainment depth only when the forecast's scour_depth.tif raster is missing
+# (on Jan 18 every run used the raster); the group runs with its first
+# scenario's value, and params.json records every member's under
+# `near_merged`. Not free: each member's runout is replaced by the
+# representative's, so the margins lose com1DFA's scatter under sub-1 %
+# release changes. Jan 18: P>=0.5 area +0.9 %, single margin cells up to
+# 0.64, 600-1 100 m2 move > 0.2 (of ~69 000 m2 reached), whichever trigger
+# represents. Measured on the nightly sets of 2026-11-26..30, near
+# merging saves nothing there (quiet-day fallback rectangles of different
+# triggers sit apart) and 80 % on Jan 18 (15 -> 3 model runs, 9 -> 3 shots). [runout] merge_near =
+# false turns it off; merge_near_release_iou / merge_near_volume_ratio set the
+# thresholds.
+NEAR_MIN_RELEASE_IOU = 0.98
+NEAR_MIN_VOLUME_RATIO = 0.98
+NEAR_TOLERATED_PARAMS = ("release_area_m2", "mean_depth_m", "total_volume_m3", "trigger_cluster",
+                         "A_ca_m", "depth_percentile", "scour_depth_m", "scour_depth_mid_m",
+                         "hand_hardness_value")
+NEAR_RELEASE_FILES = ("release.geojson", "depth.tif", "depth.asc")
+
+
+def _near_key(scen_dir: Path) -> str:
+    """A digest of every runout input except the release (see NEAR_*)."""
+    h = hashlib.sha256()
+    for f in sorted(p for p in scen_dir.rglob("*") if p.is_file()):
+        rel = f.relative_to(scen_dir).as_posix()
+        if rel in NEAR_RELEASE_FILES:
+            continue
+        if f.name == "params.json":
+            d = json.loads(f.read_text())
+            blob = json.dumps({k: v for k, v in d.items() if k not in MERGE_LABEL_PARAMS
+                               and k not in NEAR_TOLERATED_PARAMS}, sort_keys=True).encode()
+        elif f.name == "density.json":
+            blob = json.dumps(json.loads(f.read_text()).get("mean_kgm3")).encode()
+        else:
+            blob = f.read_bytes()
+        h.update(rel.encode() + b"\0" + hashlib.sha256(blob).digest())
+    return h.hexdigest()
+
+
+def _release(scen_dir: Path):
+    """(release polygon, total_volume_m3) of a scenario; the volume may be None."""
+    from shapely.geometry import shape
+    from shapely.ops import unary_union
+    gj = json.loads((scen_dir / "release.geojson").read_text())
+    poly = unary_union([shape(f["geometry"]) for f in gj.get("features") or []])
+    vol = json.loads((scen_dir / "params.json").read_text()).get("total_volume_m3")
+    return poly, vol
+
+
+def near_match(a: Path, b: Path, min_iou=NEAR_MIN_RELEASE_IOU, min_vol=NEAR_MIN_VOLUME_RATIO):
+    """(release IoU, volume ratio) of b against a when they qualify, else None."""
+    pa, va = _release(a)
+    pb, vb = _release(b)
+    if not va or not vb or pa.is_empty or pb.is_empty:
+        return None
+    u = pa.union(pb).area
+    iou = pa.intersection(pb).area / u if u else 0.0
+    ratio = min(va, vb) / max(va, vb)
+    return (iou, ratio) if iou >= min_iou and ratio >= min_vol else None
+
+
+def merge_groups(set_dir: Path, near: tuple | None = None) -> list[list[Path]]:
     """The set's scenario dirs grouped by identical runout input, in id order;
-    the first of each group is the one that runs."""
+    the first of each group is the one that runs.
+
+    @param near: (min release IoU, min volume ratio) to also merge
+                 near-identical releases (see NEAR_*); None = identical only.
+    """
     groups: dict[str, list[Path]] = {}
     scen_root = set_dir / "scenarios"
     if not scen_root.is_dir():
@@ -212,18 +301,37 @@ def merge_groups(set_dir: Path) -> list[list[Path]]:
     for d in sorted(scen_root.iterdir()):
         if d.is_dir() and d.name.startswith("scenario_"):
             groups.setdefault(_input_key(d), []).append(d)
-    return list(groups.values())
+    exact = list(groups.values())
+    if not near:
+        return exact
+    merged: list[list[Path]] = []
+    keys: list[str] = []
+    for g in exact:
+        k = _near_key(g[0])
+        for i, m in enumerate(merged):
+            if keys[i] == k and near_match(m[0], g[0], *near):
+                m.extend(g)
+                break
+        else:
+            merged.append(list(g))
+            keys.append(k)
+    for m in merged:
+        m.sort(key=lambda d: d.name)        # the representative stays the lowest id
+    return merged
 
 
-def merge_view(set_dir: Path, view: Path) -> None:
+def merge_view(set_dir: Path, view: Path, near: tuple | None = None) -> None:
     """Link `view` to the set; where scenarios duplicate, a merged view instead.
 
     No duplicates: `view` is a symlink to the published set, as before.
     Otherwise `view` is a directory of links to the set's files, with one
     scenario per group: its files linked, except params.json, which gets the
     group's summed scenario_probability and `merged_scenarios` (the ids it
-    stands for, itself first). The published set is never written."""
-    groups = merge_groups(set_dir)
+    stands for, itself first). The published set is never written.
+    @param near: as merge_groups; members that are only near-identical are
+                 listed under `near_merged` with their release IoU, volume
+                 ratio and scour_depth_m."""
+    groups = merge_groups(set_dir, near)
     if all(len(g) == 1 for g in groups):
         view.symlink_to(set_dir)
         return
@@ -246,10 +354,22 @@ def merge_view(set_dir: Path, view: Path) -> None:
                 json.loads((d / "params.json").read_text())["scenario_probability"]
                 for d in group)
             params["merged_scenarios"] = [d.name for d in group]
+            if near:
+                key = _input_key(rep)
+                nm = {}
+                for d in group[1:]:
+                    if _input_key(d) != key:
+                        iou, ratio = near_match(rep, d, 0.0, 0.0)
+                        nm[d.name] = {"release_iou": round(iou, 4), "volume_ratio": round(ratio, 4),
+                                      "scour_depth_m": json.loads((d / "params.json").read_text())
+                                      .get("scour_depth_m")}
+                if nm:
+                    params["near_merged"] = nm
         (out / "params.json").write_text(json.dumps(params, indent=2))
     n = sum(len(g) for g in groups)
     print(f"  {set_dir.name}: {n} scenarios, {len(groups)} distinct runout inputs "
-          f"(identical inputs run once with their summed probability)")
+          f"(identical{' and near-identical' if near else ''} inputs run once with their "
+          f"summed probability)")
     (view / "merged_scenarios.json").write_text(json.dumps(
         {g[0].name: [d.name for d in g] for g in groups}, indent=2))
 
