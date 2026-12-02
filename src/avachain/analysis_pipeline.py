@@ -879,6 +879,71 @@ def _near_misses(cids, snap_features, meloche_df, val, mean_slope, sk38_col,
         return []
 
 
+# --- Release-polygon cache ------------------------------------------------
+# make_release_polygon_2d is deterministic in its arguments and the
+# model_params values, and the scenario loop asks for the same polygon many
+# times: the depth percentile never reaches it (3x), the trigger check in
+# _select_triggers repeats the middle size factor, and with the distance caps
+# off and the Meloche arrest on, size_factor reaches nothing in the BFS
+# (it scales only d_up/d_down/d_lat, which the caps-off branch sets to inf,
+# and the Lambda/thickness heuristics, which the Meloche branch returns
+# before). Professor_PTC 2026-12-01: the slab propagated over 1400 clusters
+# and every trigger re-ran the same BFS 15 times, 57 min per forecast day.
+# The cache sits here, not in release_geometry, so the physics module stays
+# identical to the standalone's.
+_POLY_CACHE: list = []          # [(key, objs, polygon)]
+
+
+def _poly_cache_clear():
+    _POLY_CACHE.clear()
+
+
+def _mp_state() -> tuple:
+    return tuple(sorted((k, repr(v)) for k, v in vars(mp).items()
+                        if k.isupper()))
+
+
+def _size_factor_free() -> bool:
+    """True when size_factor cannot change the BFS result (see above)."""
+    return (mp.ARREST_MODE == 'legacy' and not mp.USE_DISTANCE_CAPS
+            and mp.USE_MELOCHE_ARREST)
+
+
+def _cached_polygon(*, trigger_cluster_id, A_ca, meloche_df, cluster_map, dem,
+                    transform, start_zone_mask, snap_features, size_factor,
+                    stauchwall_deg, max_clusters, use_propagation=True,
+                    rectangle_fallback=True):
+    objs = (meloche_df, cluster_map, dem, transform, start_zone_mask, snap_features)
+    kw = dict(trigger_cluster_id=trigger_cluster_id, A_ca=A_ca,
+              meloche_df=meloche_df, cluster_map=cluster_map, dem=dem,
+              transform=transform, start_zone_mask=start_zone_mask,
+              snap_features=snap_features, stauchwall_deg=stauchwall_deg,
+              max_clusters=max_clusters, use_propagation=use_propagation)
+    state = _mp_state()
+
+    def _lookup_or_run(size_f, rect_fb):
+        key = (int(trigger_cluster_id), repr(A_ca), repr(size_f), bool(rect_fb),
+               repr(stauchwall_deg), repr(max_clusters), bool(use_propagation), state)
+        for k, o, poly in _POLY_CACHE:
+            if k == key and all(a is b for a, b in zip(o, objs)):
+                return poly
+        poly = make_release_polygon_2d(size_factor=size_f,
+                                       rectangle_fallback=rect_fb, **kw)
+        _POLY_CACHE.append((key, objs, poly))
+        return poly
+
+    if use_propagation and _size_factor_free():
+        # The BFS alone, at one size factor for every size factor. Where it
+        # gives a polygon, make_release_polygon_2d returns that polygon
+        # whatever the fallback; only the rectangle depends on size_factor.
+        poly = _lookup_or_run(1.0, False)
+        if poly is not None:
+            return poly
+        if not rectangle_fallback:
+            return None
+    return _lookup_or_run(size_factor, rectangle_fallback)
+
+
 def _build_scenarios(cfg, args, out_dir: Path, shot_dir: Path = None):
     """
     Generate AvaFrame com1DFA release scenario ensemble into out_dir.
@@ -891,6 +956,7 @@ def _build_scenarios(cfg, args, out_dir: Path, shot_dir: Path = None):
     print(f"\n=== step_scenarios  snapshot={args.snapshot_date} ===")
     _FUNNEL.clear()
     _NEAR_MISS.clear()
+    _poly_cache_clear()
 
     # make_release_polygon_2d reads these module flags, so set them before any run.
     mp.ARREST_MODE  = getattr(args, 'arrest_mode', mp.ARREST_MODE)
@@ -1477,7 +1543,7 @@ def _model_triggers(candidate_ids, snap_features, meloche_df, sk38_col, args,
                 if isinstance(_v, pd.Series): _v = _v.iloc[0]
                 if not np.isnan(float(_v)):
                     _a_ca_check = min(float(_v), mp.A_CA_MAX_M)
-            _poly_check = make_release_polygon_2d(
+            _poly_check = _cached_polygon(
                 trigger_cluster_id=t_cid_check,
                 A_ca=_a_ca_check,
                 meloche_df=meloche_df,
@@ -1656,7 +1722,14 @@ def _write_scenario_set(cfg, args, out_dir, triggers, trigger_source,
                         origin=centroid)
                 else:
                     arrest_state = {} if mp.ARREST_MODE != 'legacy' else None
-                    polygon = make_release_polygon_2d(
+                    # Legacy mode keeps no arrest state, so the polygon
+                    # alone is the result and can come from the cache.
+                    _make = (make_release_polygon_2d if arrest_state is not None
+                             else _cached_polygon)
+                    _state = ({'state_out': arrest_state}
+                              if arrest_state is not None else {})
+                    polygon = _make(
+                        **_state,
                         trigger_cluster_id = t_cid,
                         A_ca               = A_ca,
                         meloche_df         = meloche_df,
@@ -1669,7 +1742,6 @@ def _write_scenario_set(cfg, args, out_dir, triggers, trigger_source,
                         stauchwall_deg     = args.stauchwall_deg,
                         max_clusters       = args.max_clusters,
                         use_propagation    = not args.no_propagation,
-                        state_out          = arrest_state,
                         rectangle_fallback = rectangle_fallback,
                     )
 
