@@ -215,5 +215,23 @@ class Labels(unittest.TestCase):
         self.assertNotIn('<th>Scenarios reaching</th>', ri.JS)
 
 
+
+class PinRelease(unittest.TestCase):
+    """Click to pin the cursor readout, click again to release it (Ron,
+    2026-12-02: "sticky"). Any mousemove between press and release used to
+    make the click a 1-px pan, so with ordinary hand jitter the pin neither
+    set nor released. A stub-DOM node run of the real JS showed it:
+    scratchpad harness, before/after on the 12-02 Professor report."""
+
+    def test_a_press_pans_only_past_a_threshold(self):
+        self.assertIn('const DRAG_PX = 5;', ri.JS)
+        self.assertIn('Math.hypot(sx - drag.sx, sy - drag.sy) >= DRAG_PX', ri.JS)
+        self.assertNotIn('drag.moved = true; drawAll(); return; }', ri.JS)
+
+    def test_escape_releases_the_pin(self):
+        self.assertIn("ev.key === 'Escape' && pinned", ri.JS)
+        self.assertIn('press Esc to release it', ri.HTML)
+
+
 if __name__ == '__main__':
     unittest.main()

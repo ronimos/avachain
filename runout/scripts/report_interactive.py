@@ -569,7 +569,7 @@ counts the scenarios that reach the road.</div>
 <span style="margin-left:14px">&#9679; road impact</span>
 <span style="margin-left:14px">- - - avalanche path, &#9711; where it crosses the road</span>
 <span class="imap-help" style="margin-left:14px">Scroll to zoom, drag to pan, double-click to reset,
-click to pin the readout (the address bar then links to that spot).</span></div>
+click to pin the readout (the address bar then links to that spot); click again or press Esc to release it.</span></div>
 </div>
 """
 
@@ -622,6 +622,11 @@ JS = r"""
   const view = {cx: (E[0]+E[2])/2, cy: (E[1]+E[3])/2, k: null};
   const maps = [];
   let cursor = null, pinned = false;
+  const DRAG_PX = 5;
+  // Esc lets go of a pinned readout, wherever the pointer is
+  document.addEventListener('keydown', ev => {
+    if (ev.key === 'Escape' && pinned) { pinned = false;
+      history.replaceState(null, '', location.pathname + location.search); drawAll(); } });
 
   function fit(m) {
     const kx = m.cv.clientWidth / (E[2]-E[0]), ky = m.cv.clientHeight / (E[3]-E[1]);
@@ -776,9 +781,13 @@ JS = r"""
     let drag = null;
     cv.addEventListener('mousemove', ev => {
       const r = cv.getBoundingClientRect(), sx = ev.clientX - r.left, sy = ev.clientY - r.top;
-      if (drag) { const k = view.k || fit(m); view.k = k;
+      // A press becomes a pan only past DRAG_PX: hand and trackpad jitter
+      // during a click used to count as a 1-px pan, so the click never
+      // toggled the pin and a pinned readout would not let go (2026-12-02).
+      if (drag && !drag.moved && Math.hypot(sx - drag.sx, sy - drag.sy) >= DRAG_PX) drag.moved = true;
+      if (drag && drag.moved) { const k = view.k || fit(m); view.k = k;
         view.cx = drag.cx - (sx - drag.sx) / k; view.cy = drag.cy + (sy - drag.sy) / k;
-        drag.moved = true; drawAll(); return; }
+        drawAll(); return; }
       if (pinned) return;
       const [x, y] = toWorld(m, sx, sy); cursor = {x, y}; drawAll();
     });
