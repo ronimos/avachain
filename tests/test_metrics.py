@@ -355,3 +355,46 @@ def test_daily_script_records_and_keeps_its_exit_status(tmp_path, monkeypatch,
     assert "--log " in line and "RUN_ID=20" in line
     if aws_rc == 0:
         assert "aws_ingest=" in line and "runout=" in line
+
+
+def test_survey_summary_splits_by_start_zone(tmp_path, capsys):
+    """The start-zone split reads the cluster map under the start-zone KML.
+    Until 2026-12-02 _start_zone_ids imported kml_to_mask from
+    snowpack_analysis (it lives in snowpack_io), so every survey run logged
+    'start-zone split not recorded: ImportError' and the split was missing."""
+    import rasterio
+    from pyproj import Transformer
+    from rasterio.transform import Affine
+
+    x0, y0 = 423400.0, 4392400.0                 # 1 m grid, 60 x 100
+    tf = Affine(1.0, 0, x0, 0, -1.0, y0)
+    cmap = np.zeros((60, 100), dtype=np.int32)
+    cmap[:, :50] = 1                              # cid 1 west, inside the zone
+    cmap[:, 50:] = 2                              # cid 2 east, outside
+    cfg = _cfg(tmp_path)
+    an = cfg.analysis_dir
+    an.mkdir(parents=True)
+    with rasterio.open(an / "cluster_map.tif", "w", driver="GTiff", height=60, width=100,
+                       count=1, dtype="int32", crs="EPSG:6342", transform=tf) as ds:
+        ds.write(cmap, 1)
+    to_ll = Transformer.from_crs(6342, 4326, always_xy=True)
+    ring = [(x0 + 5, y0 - 55), (x0 + 40, y0 - 55), (x0 + 40, y0 - 5), (x0 + 5, y0 - 5),
+            (x0 + 5, y0 - 55)]
+    coords = " ".join("{:.10f},{:.10f},0".format(*to_ll.transform(x, y)) for x, y in ring)
+    kml = tmp_path / "sz.kml"
+    kml.write_text('<?xml version="1.0" encoding="UTF-8"?>'
+                   '<kml xmlns="http://www.opengis.net/kml/2.2"><Document><Placemark>'
+                   f'<Polygon><outerBoundaryIs><LinearRing><coordinates>{coords}'
+                   '</coordinates></LinearRing></outerBoundaryIs></Polygon>'
+                   '</Placemark></Document></kml>')
+    cfg.start_zone_kml = kml
+    d = "2026-11-29"
+    stats = [{"cid": 1, "hs_model_m": 0.50, "hs_survey_m": 0.40},
+             {"cid": 2, "hs_model_m": 0.20, "hs_survey_m": 0.30}]
+    (an / f"anchor_stats_{d}.json").write_text(json.dumps(stats))
+    s = metrics.survey_summary(cfg, d)["prior_minus_survey_m"]
+    cap = capsys.readouterr()
+    assert "start-zone split" not in cap.out + cap.err
+    assert s["start_zone"]["n"] == 1 and s["start_zone"]["p50"] == pytest.approx(0.1)
+    assert s["outside_start_zone"]["n"] == 1
+    assert s["outside_start_zone"]["p50"] == pytest.approx(-0.1)

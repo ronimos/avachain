@@ -331,7 +331,7 @@ def _smet_terrain(cfg: ProjectConfig) -> dict:
 def _start_zone_ids(cfg: ProjectConfig) -> set:
     import numpy as np
     import rasterio
-    from snowpack_analysis import kml_to_mask
+    from snowpack_io import kml_to_mask
     with rasterio.open(cfg.analysis_dir / "cluster_map.tif") as ds:
         cmap = ds.read(1)
         mask = kml_to_mask(cfg.start_zone_kml, cmap.shape, ds.transform)
