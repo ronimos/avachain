@@ -176,6 +176,17 @@ elif [[ $check_rc -ne 0 ]]; then
 fi
 echo ""
 
+# Step 0b: station data up to now. A survey arrives at any hour, and every step
+# from transport (has_weather) and gap_fill (grids up to the survey hour) to the
+# SMET append reads the cache; without this it ends at the last nightly's data.
+# It was fetched only before the append until 2026-12-03, so 12-03 Sisters
+# failed at Step 2 (cache to 04:00 UTC, survey 18:00; 261124 failed at Step 3
+# on 11-30 before there was any fetch).
+echo ">>> Step 0b: Station data"
+CURRENT_STEP="Step 0b: Station data"
+$AWS
+echo ""
+
 echo ">>> Step 1: Resample"
 CURRENT_STEP="Step 1: Resample"
 step1_start=$SECONDS
@@ -223,10 +234,8 @@ step2c_start=$SECONDS
 # Only rows from the previous survey (the survey anchor, not yet moved) on
 # change, and the survey cycle restarts SNOWPACK there; earlier rows are kept.
 $PIPELINE smet --since-survey-anchor
-# smet ends at the survey time; append station observations up to now. Fetch
-# them first: a survey arrives at any hour, and without this the station cache
-# ended at the last nightly's data (Sisters 261124 failed at Step 3, 2026-11-30).
-$AWS
+# smet ends at the survey time; append station observations up to now (fetched
+# at Step 0b, before anything read the cache).
 $SMET_APPEND
 step2c_elapsed=$((SECONDS - step2c_start))
 STEP_TIMES+=" smet=$step2c_elapsed"

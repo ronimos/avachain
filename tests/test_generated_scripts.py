@@ -194,11 +194,15 @@ class TestSurveyFlow:
     def test_survey_run_fetches_station_data_first(self, install, slope):
         """A survey arrives at any hour. Without the fetch, the station cache ended at
         the last nightly's data and the survey cycle ran past its forcing (Sisters
-        261124 failed at Step 3, 2026-11-30)."""
+        261124 failed at Step 3, 2026-11-30). Fetched only before the append, it came
+        after gap_fill, which needs the station at the survey hour (Sisters 12-03
+        failed at Step 2): it comes before every step that reads the cache."""
         sh = install._render_run_operational(_cfg(slope))
         assert 'AWS="python $PROJECT_DIR/src/avachain/aws_ingest.py --toml $TOML"' in sh
-        assert sh.index("$PIPELINE smet") < sh.index("\n$AWS\n") < sh.index("$SMET_APPEND\n") \
-            < sh.index("$NWP --lead-hours")
+        assert sh.count("\n$AWS\n") == 1
+        assert sh.index("survey_check.py") < sh.index("\n$AWS\n") < sh.index("$PIPELINE resample") \
+            < sh.index("$PIPELINE transport") < sh.index("$PIPELINE gap_fill") \
+            < sh.index("$PIPELINE smet") < sh.index("$SMET_APPEND\n") < sh.index("$NWP --lead-hours")
 
     @pytest.mark.parametrize("slope", SLOPES)
     def test_smet_dir_default_exists(self, install, slope):

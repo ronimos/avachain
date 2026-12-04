@@ -125,7 +125,7 @@ class TestOperationalStep0:
         with open(REPO / "slopes" / "little_prof" / "slope_config.toml", "rb") as fh:
             sh = mod._render_run_operational(tomllib.load(fh))
         head = sh[:sh.index("exec > >(tee")]
-        step0 = sh[sh.index("# Step 0:"):sh.index('echo ">>> Step 1: Resample"')]
+        step0 = sh[sh.index("# Step 0:"):sh.index("# Step 0b:")]     # Step 0b fetches station data
         head = head.replace('PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"',
                             f'PROJECT_DIR="{REPO}"')
         head = "\n".join(f"TOML={_toml(tmp_path, boundary)}" if l.startswith("TOML=") else l

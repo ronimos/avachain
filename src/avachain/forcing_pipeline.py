@@ -919,6 +919,42 @@ def step_cluster(cfg: ProjectConfig):
 # Step 7: Gap-fill
 # =====================================================================
 
+# A period's grids are keyed by the station's hours (wx.loc[t0:t1]), so they
+# end at the survey hour only when the station record reaches it. Up to this
+# many hours short (a station dropout, or a survey run that starts within
+# hours of its flight) the last grid is held to the survey hour; further, the
+# run stops with the reason. 12-03 Sisters stopped on a bare KeyError: the
+# cache ended at 04:00 UTC, 14 h before the 18:00 survey, because the survey
+# run fetched station data only after gap_fill (now it fetches first).
+SURVEY_HOUR_MAX_GAP_H = 3
+
+
+class StationGapError(RuntimeError):
+    """The station record ends too long before a survey hour to gap-fill to it."""
+
+
+def reach_survey_hour(grids: dict, t1: pd.Timestamp, pair_id: str = "",
+                      max_gap_h: int = SURVEY_HOUR_MAX_GAP_H) -> dict:
+    """``grids`` ending exactly at the survey hour ``t1``: unchanged when it is
+    there; the last grid held hourly up to ``t1`` when the station record ends
+    at most ``max_gap_h`` before it; else StationGapError."""
+    if t1 in grids:
+        return grids
+    last = max((t for t in grids if t < t1), default=None)
+    if last is None or t1 - last > pd.Timedelta(hours=max_gap_h):
+        gap = f"{(t1 - last) / pd.Timedelta(hours=1):.0f} h before" if last is not None else "before"
+        raise StationGapError(
+            f"{pair_id}: station data ends at {last}, {gap} the survey hour {t1} "
+            f"(limit {max_gap_h} h). Fetch station data (aws_ingest.py --toml ...) and rerun; "
+            f"if the station is down, the survey has to wait for it.")
+    out = dict(grids)
+    for t in pd.date_range(last + pd.Timedelta(hours=1), t1, freq="h"):
+        out[t] = grids[last]
+    print(f"  WARNING: station data ends at {last}, {t1 - last} before the survey hour; "
+          f"HS held at the {last} grid up to {t1}")
+    return out
+
+
 def step_gap_fill(cfg: ProjectConfig, use_model: bool = False,
                   station_only: bool = False):
     """Generate hourly HS grids between all surveys."""
@@ -1056,6 +1092,7 @@ def step_gap_fill(cfg: ProjectConfig, use_model: bool = False,
             print(f"  Applied the period's HS-loss correction (avalanche_dhs; "
                   f"avalanche or wind scour, see the events file) at {event_ts}")
 
+        grids = reach_survey_hour(grids, t1, pair_id)
         pred_end = grids[t1]
         prev_end = (d_b, pred_end)
         metrics = validate_prediction(pred_end, hs_b, valid & ~inv_b)
