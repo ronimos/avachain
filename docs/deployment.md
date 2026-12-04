@@ -120,8 +120,11 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
   difference (pyproj time-dependent Helmert at the flight date, about
   E −1.36 / N +0.49 / U −0.84 m; `[rtk_base.<group>]`). Where the path has
   fixed structures (Sisters) their measured shift is used and checked against
-  the frame difference, with an alert above 0.5 m (the base moved, or the app
-  changed frame). Professor/Widow have no structures yet: the frame shift is
+  the frame difference. Above 0.5 m the survey is held, not delivered, and an
+  alert goes out (Ron, 2026-12-03): either the structure fit is off or the base
+  moved / the app changed frame, and only a person can tell which. On 12-03
+  Sisters, 4 structures put N 0.68 m off the frame and the delivered survey read
+  ~0 m of snow; `survey_check` cannot see an offset that small. Professor/Widow have no structures yet: the frame shift is
   delivered unchecked. Every READY body and group record carries the shift.
 - **Gates.** A failed per-DSM QA check, or a `survey_check` FAIL on the raw
   difference, puts the group on hold with an alert instead of delivering. A

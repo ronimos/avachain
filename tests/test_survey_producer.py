@@ -759,6 +759,44 @@ sys.exit(5)
     assert not alerts
 
 
+@pytest.mark.parametrize("structures, held", [
+    ([-1.04, 1.19, -0.736], True),         # 12-03 Sisters, 4 structures: N +0.68 m off the frame
+    ([-1.118, 0.435, -0.746], False),      # 11/29 Sisters, 7 structures: within 0.5 m
+])
+def test_run_group_holds_when_structures_disagree_with_the_frame(tmp_path, alerts, monkeypatch,
+                                                                 structures, held):
+    """Ron, 2026-12-03: a structures-vs-frame mismatch held, not delivered on the structures
+    (12-03 was, and read ~0 m of snow where the frame gave +0.52 m)."""
+    cfg = _pcfg(tmp_path)
+    cfg["rtk_base"] = {"sisters": dict(RTK_BASE)}
+    cfg["paths"].update(nodeodm_lock=str(tmp_path / "lock"), uas_pipeline=str(tmp_path))
+    cfg["_path"] = tmp_path / "p.toml"
+    gid = "261203_sisters"
+    work = sp.group_dir(cfg, gid) / "work"
+    work.mkdir(parents=True)
+    (work / "qa.json").write_text(json.dumps({
+        "status": "hold", "final_dsm": str(work / "dsm_structure_shifted.tif"),
+        "shift_applied": {"source": "structures", "enu_m": structures},
+        "structures": {"shift_enu_m": structures, "applied": True},
+        "checks": [{"name": "structures_used", "pass": True}, {"name": "negative_fraction", "pass": False}]}))
+    sp.write_group(cfg, gid, {"id": gid, "date": "2026-12-03", "group": "sisters", "flights": [], "log": "l"})
+    poly = _poly(tmp_path)
+    monkeypatch.setattr(sp, "build_inputs", lambda c, g: {"structures": {"csv": "s", "ref": "r"},
+                                                         "flight": tmp_path, "ground": "g", "polygon": poly})
+    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 5})())
+    delivered = []
+    monkeypatch.setattr(sp, "deliver", lambda *a, **k: delivered.append(a) or 0)
+    rc = sp.run_group(cfg, gid)
+    g = sp.read_group(cfg, gid)
+    assert g["frame_check"]["ok"] is (not held)
+    if held:
+        assert rc == 5 and not delivered
+        assert g["status"] == "hold" and "structures disagree with the RTK base frame" in g["reason"]
+        assert len(alerts) == 1 and "on HOLD" in alerts[0]
+    else:
+        assert rc == 0 and len(delivered) == 1 and g["status"] == "delivered" and not alerts
+
+
 # --------- GCP targets on snow flights, record only (Ron, 2026-12-01) ---------
 
 def test_load_gcp_csv_averages_occupations(tmp_path):

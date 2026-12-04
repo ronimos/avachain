@@ -1183,20 +1183,11 @@ def run_group(cfg, gid) -> int:
         g.update(process_flight_rc=pf, finished=_iso(dt.datetime.now(dt.timezone.utc)))
         qa = work / "qa.json"
         base = rtk_base(cfg, g["group"], g["date"]) if qa.exists() and pf in (0, 5) else None
-        fs = None
+        fs = fcheck = None
         if base:
             fs, fcheck = apply_frame_shift(base, json.loads(qa.read_text()), inp["polygon"],
                                            dt.date.fromisoformat(g["date"]), work)
             g.update(frame_shift=fs, frame_check=fcheck)
-            if fcheck and not fcheck["ok"]:
-                # the structures still georeference this survey; the base point or its frame moved
-                _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
-                       f"{gid}: structures disagree with the RTK base frame",
-                       f"Structures shift {fcheck['structures_enu_m']} vs frame difference {fcheck['enu_m']} "
-                       f"(EPSG:{fcheck['frame_epsg']} - NAD83(2011)): {fcheck['diff_m']} m, over "
-                       f"{fcheck['tolerance_m']} m. Delivered on the structures. Did the base point, its "
-                       f"coordinates or their frame change? Paths without structures in [rtk_base] would "
-                       f"be off by this much.\nLog: {g['log']}")
         ck = None
         if qa.exists() and pf in (0, 5) and cfg.get("gcp_check", {}).get(g["group"]):
             # GCP targets measured on the DSM that is delivered, record only (Ron, 2026-12-01)
@@ -1214,6 +1205,28 @@ def run_group(cfg, gid) -> int:
             _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
                    f"{gid} processing FAILED", f"process_flight exited {pf}. Log: {g['log']}")
             rc = 1
+        elif fcheck and not fcheck["ok"]:
+            # Two independent georeferencings disagree, and which one is wrong is not
+            # known here: hold, a person decides (Ron, 2026-12-03). Until then the
+            # structures won and the survey was delivered: 12-03 Sisters, 4 structures,
+            # N +0.68 m off the frame, read p50 -0.03 m inside the boundary where the
+            # frame E/N gave +0.52 m (11/29: 0.73); survey_check passed it.
+            q = json.loads(qa.read_text())
+            g["status"] = "hold"
+            g["reason"] = (f"structures disagree with the RTK base frame by {fcheck['diff_m']} m "
+                           f"(E, N, U; tolerance {fcheck['tolerance_m']} m)")
+            _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
+                   f"{gid} on HOLD: structures disagree with the RTK base frame",
+                   f"Structures shift {fcheck['structures_enu_m']} vs frame difference {fcheck['enu_m']} "
+                   f"(EPSG:{fcheck['frame_epsg']} - NAD83(2011)): {fcheck['diff_m']} m, over "
+                   f"{fcheck['tolerance_m']} m. Not delivered: either the structure fit is off (few "
+                   f"structures, a horizontal error moves snow height on steep ground) or the base point, "
+                   f"its coordinates or their frame changed.\n\nQA: {json.dumps(_qa_summary(q), indent=1)[:3000]}"
+                   f"\n\nDeliver on the structures anyway: survey_producer.py --config {cfg['_path']} deliver "
+                   f"--date {g['date']} --group {g['group']} --qa {qa} --flights {' '.join(g['flights'])} "
+                   f"--force-hold \"reason\"\nOr drop it: survey_producer.py --config {cfg['_path']} "
+                   f"resolve --id {gid} --skip \"reason\"\nLog: {g['log']}")
+            rc = 5
         elif g["date"] in [str(x) for x in cfg.get("process", {}).get("review_dates", [])]:
             # processed, never delivered automatically: a person looks first
             q = json.loads(qa.read_text())

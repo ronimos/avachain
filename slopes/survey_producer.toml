@@ -75,9 +75,11 @@ cleanup_days = 7
 # -1.12/+0.44/-0.75 and by the two usable PPK solutions at Prof/Widow. For these
 # groups process_flight skips the CORS PPK shift (--no-gnss-shift) and:
 #  - with structures (Sisters): the structures shift as before, checked against
-#    the frame difference (alert above max_structure_diff_m: base moved, or the
+#    the frame difference; above max_structure_diff_m the survey is HELD and an
+#    alert sent (Ron, 2026-12-03; it was delivered on the structures before): the
+#    structure fit is off (12-03: 4 structures, N +0.68 m) or the base moved / the
 #    photo positions changed frame -- Prof/Widow, flown the same way, would be off
-#    by as much with nothing to catch it);
+#    by as much with nothing to catch it;
 #  - without (Professor/Widow): the DSM is translated by the frame difference and
 #    delivered without GCPs or structures (Ron, 2026-12-01).
 # frame_epsg is the frame of the photo positions (measured), not of the base
