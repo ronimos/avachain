@@ -117,11 +117,11 @@ class ProjectConfig:
     # Each entry: {role, sql_id, name, lat, lon, elev_m, sql_columns}
     stations: list = field(default_factory=lambda: [
         {"role": "summit", "sql_id": "CAABT", "name": "A-Basin SA-Summit",
-         "lat": 39.6424, "lon": -105.8718, "elev_m": 3798.3,
+         "lat": 39.6245, "lon": -105.876, "elev_m": 3798.3,
          "sql_columns": ["swin", "temp", "dewp", "rh", "wspd", "wdir",
                          "gust", "mxtemp24h", "mntemp24h"]},
-        {"role": "base", "sql_id": "CAABM", "name": "A-Basin SA-Base",
-         "lat": 39.6424, "lon": -105.8718, "elev_m": 3554.0,
+        {"role": "base", "sql_id": "CAABM", "name": "A-Basin SA-MidMtn",
+         "lat": 39.6323, "lon": -105.869, "elev_m": 3554.0,
          "sql_columns": ["pcpac", "depth", "snow24h"]},
     ])
 
@@ -187,13 +187,13 @@ class ProjectConfig:
 
     # --- Station metadata ---
     summit_id: str = "CAABT"
-    summit_lat: float = 39.6424
-    summit_lon: float = -105.8718
+    summit_lat: float = 39.6245
+    summit_lon: float = -105.876
     summit_alt_m: float = 3798.3
 
     base_id: str = "CAABM"
-    base_lat: float = 39.6424
-    base_lon: float = -105.8718
+    base_lat: float = 39.6323
+    base_lon: float = -105.869
     base_alt_m: float = 3554.0
 
     # --- Processing parameters ---

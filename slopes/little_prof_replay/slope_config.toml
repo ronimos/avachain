@@ -33,21 +33,24 @@ season_start      = "2025-10-01"
 season_end        = "2026-03-31"
 max_parallel_jobs = 30
 
+# Station coordinates from the CAIC stnList table (2026-12-03: both A-Basin
+# entries had carried 39.6424, -105.8718, which is neither station; CAABM is
+# A-Basin SA-MidMtn, not the base).
 [[stations]]
 role        = "summit"
 sql_id      = "CAABT"
 name        = "A-Basin SA-Summit"
-lat         = 39.6424
-lon         = -105.8718
+lat         = 39.6245
+lon         = -105.876
 elev_m      = 3798.3
 sql_columns = ["swin", "temp", "dewp", "rh", "wspd", "wdir", "gust", "mxtemp24h", "mntemp24h"]
 
 [[stations]]
 role        = "base"
 sql_id      = "CAABM"
-name        = "A-Basin SA-Base"
-lat         = 39.6424
-lon         = -105.8718
+name        = "A-Basin SA-MidMtn"
+lat         = 39.6323
+lon         = -105.869
 elev_m      = 3554.0
 sql_columns = ["pcpac", "depth", "snow24h"]
 

@@ -135,16 +135,16 @@ class StationConfig:
 SUMMIT_STATION = StationConfig(
     station_id="CAABT",
     station_name="A-Basin SA-Summit",
-    latitude=39.6424,
-    longitude=-105.8718,
+    latitude=39.6245,      # CAIC stnList (39.6424, -105.8718 until 2026-12-03: neither station)
+    longitude=-105.876,
     altitude_m=3798.3,  # 12462 ft
 )
 
 BASE_STATION = StationConfig(
     station_id="CAABM",
-    station_name="A-Basin SA-Base",
-    latitude=39.6424,
-    longitude=-105.8718,
+    station_name="A-Basin SA-MidMtn",
+    latitude=39.6323,      # CAIC stnList; CAABM is mid-mountain, not the base
+    longitude=-105.869,
     altitude_m=3554.0,  # 11660 ft
 )
 
