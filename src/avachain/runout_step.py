@@ -599,11 +599,27 @@ def main(argv=None) -> int:
                 print(f"Runout ({name}{'' if batch is None else ' ' + ','.join(batch)}) "
                       f"exit {r.returncode}")
                 codes.append(r.returncode)
+            # Still inside the host-wide lock, so two slopes never write
+            # the all-slopes page at once.
+            refresh_hub(rc)
     if not sets:
         print("ERROR: no readable model release set; only the shot sets ran",
               file=sys.stderr)
         return 2
     return next((c for c in codes if c), 0)
+
+
+def refresh_hub(rc: dict) -> None:
+    """Rebuild <publish_root>/index.html, the one page linking every slope's
+    latest report (report_hub). A failure here is printed, never fatal: the
+    reports themselves are already published."""
+    if not rc.get("publish_root"):
+        return
+    try:
+        import report_hub
+        print(f"All-slopes page: {report_hub.write_hub(rc['publish_root'])}")
+    except Exception as e:                  # noqa: BLE001
+        print(f"WARNING: all-slopes page not rebuilt: {e}", file=sys.stderr)
 
 
 def _readable(found: dict) -> dict:
