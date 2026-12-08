@@ -152,7 +152,7 @@ class TestOperationalStep0:
         assert not (tmp_path / "step1_reached").exists()
         assert sm.state_of(tif) == "FAILED"
         rec = json.loads(sm.marker_path(tif, "FAILED").read_text())
-        assert rec["failed_step"] == "Step 0: Survey vertical-frame check"
+        assert rec["failed_step"] == "Step 0: Survey check"
 
     def test_warn_alerts_and_continues(self, tmp_path, boundary):
         tif = self._deliver(tmp_path, 2.0)
@@ -160,6 +160,22 @@ class TestOperationalStep0:
         assert r.returncode == 0, r.stdout + r.stderr
         assert "ALERT-SENT" in r.stdout and (tmp_path / "step1_reached").exists()
         assert sm.state_of(tif) == "DONE"
+
+    def test_change_fail_stops_at_step0_and_mails_the_report(self, tmp_path, boundary):
+        prev = _survey(tmp_path / "surveys" / f"{D0:%y%m%d}_Professor_PTC_snowHeight.tif", _hs())
+        sm.marker_path(prev, "DONE").write_text("{}")
+        tif = self._deliver_hs(tmp_path, _broken(0.7, 5.0))
+        r = self._run(self._script(tmp_path, boundary))
+        assert r.returncode == 1, r.stdout + r.stderr
+        assert not (tmp_path / "step1_reached").exists()
+        assert sm.state_of(tif) == "FAILED"
+        assert "ALERT-SENT --subject survey 2026-11-20 NOT PROCESSED: survey check FAILED" in r.stdout
+        assert "does not match the weather" in r.stdout and ".ACCEPT" in r.stdout
+
+    def _deliver_hs(self, tmp_path, hs):
+        tif = _survey(tmp_path / "surveys" / f"{D1:%y%m%d}_Professor_PTC_snowHeight.tif", hs)
+        sm.marker_path(tif, "READY").write_text("")
+        return tif
 
     def test_good_survey_passes_quietly(self, tmp_path, boundary):
         tif = self._deliver(tmp_path, 0.0)
@@ -169,3 +185,115 @@ class TestOperationalStep0:
         assert sm.state_of(tif) == "DONE"
         rep = json.loads(next((tmp_path / "out").rglob(f"survey_check_{D1}.json")).read_text())
         assert rep["verdict"] == "PASS"
+
+
+# ---------------------------------------------------------------------------
+# Change since the previous survey (Ron, 2026-12-08). 12-07 Widow was a failed
+# ODM reconstruction: p10 +1.85 m only warned, and +4.6 m of median change
+# (68 % of 10 m blocks > 3 m off a station change of -0.01 m) reached SNOWPACK.
+
+import pandas as pd                             # noqa: E402
+
+D0 = dt.date(2026, 11, 12)
+
+
+def _wx(dhs_cm: float = 0.0, until=None) -> pd.Series:
+    """Hourly station HS (cm), stepping by dhs_cm between the two flights."""
+    t = pd.date_range("2026-11-01", until or "2026-11-25", freq="h")
+    hs = pd.Series(50.0, index=t)
+    hs[t > pd.Timestamp(D0) + pd.Timedelta(hours=20)] = 50.0 + dhs_cm
+    return hs
+
+
+def _pair_setup(tmp_path, boundary, new_hs, prev_hs=None):
+    """A previous DONE survey (D0) and a new one (D1) in the TOML's survey_dir."""
+    toml = _toml(tmp_path, boundary)
+    prev = _survey(tmp_path / "surveys" / f"{D0:%y%m%d}_Professor_PTC_snowHeight.tif",
+                   _hs() if prev_hs is None else prev_hs)
+    sm.marker_path(prev, "DONE").write_text("{}")
+    new = _survey(tmp_path / "surveys" / f"{D1:%y%m%d}_Professor_PTC_snowHeight.tif", new_hs)
+    from config import ProjectConfig
+    return ProjectConfig.from_toml(toml), new
+
+
+def _broken(frac: float, dz: float, seed=1) -> np.ndarray:
+    """The previous survey with a patchy +dz over `frac` of the rows: a failed
+    reconstruction leaves blobs of surface metres off, not a uniform shift."""
+    hs = _hs()
+    hs[N - int(N * frac):] += dz
+    return hs
+
+
+class TestChangeSincePrevious:
+    def test_failed_reconstruction_fails(self, tmp_path, boundary):
+        cfg, new = _pair_setup(tmp_path, boundary, _broken(0.7, 5.0))
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(-1.0))
+        assert st["verdict"] == "FAIL", st
+        assert "does not match the weather" in st["messages"][-1]
+        assert st["pair"]["blocks_off_frac"] > sc.PAIR_FAIL_FRAC
+
+    def test_failed_reconstruction_with_bare_patches_still_fails(self, tmp_path, boundary):
+        # p10 stays near 0 (the level check passes): only the change check sees it
+        cfg, new = _pair_setup(tmp_path, boundary, _broken(0.5, 8.0))
+        st = sc.survey_stats(new, boundary)
+        assert sc.judge(st)[0] == "PASS"
+        assert sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0))["verdict"] == "FAIL"
+
+    def test_storm_the_station_saw_passes(self, tmp_path, boundary):
+        # +1.2 m everywhere, and the station measured +1.2 m: weather, not error
+        cfg, new = _pair_setup(tmp_path, boundary, _hs() + 1.2)
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(120.0))
+        assert st["verdict"] == "PASS", st
+        assert st["pair"]["median_vs_station_m"] == pytest.approx(0.0, abs=0.1)
+
+    def test_same_storm_without_station_warns_not_fails(self, tmp_path, boundary):
+        cfg, new = _pair_setup(tmp_path, boundary, _hs() + 2.0)
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0, until="2026-11-15"))   # record ends early
+        assert st["pair"]["station_dhs_m"] is None
+        assert st["verdict"] == "WARN", st
+
+    def test_wind_loading_like_2025_26_passes(self, tmp_path, boundary):
+        # 17 % of blocks > 3 m off (2025-12-31 -> 2026-01-06, the worst real pair)
+        cfg, new = _pair_setup(tmp_path, boundary, _broken(0.17, 3.6))
+        assert sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0))["verdict"] == "PASS"
+
+    def test_accept_file_turns_change_fail_into_warn(self, tmp_path, boundary):
+        cfg, new = _pair_setup(tmp_path, boundary, _broken(0.7, 5.0))
+        reason = sc.accept_reason(new.parent, new.name)
+        assert reason is None
+        new.with_suffix(".ACCEPT").write_text("large avalanche, Ron")
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0),
+                      accept=sc.accept_reason(new.parent, new.name))
+        assert st["verdict"] == "WARN" and "accepted: large avalanche" in st["messages"][-1]
+
+    def test_accept_never_overrides_a_frame_fail(self, tmp_path, boundary):
+        cfg, new = _pair_setup(tmp_path, boundary, _hs(12.42))
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0), accept="anything")
+        assert st["verdict"] == "FAIL" and "vertical frames" in st["messages"][0]
+
+    def test_first_survey_of_the_season_is_not_paired(self, tmp_path, boundary):
+        toml = _toml(tmp_path, boundary)
+        new = _survey(tmp_path / "surveys" / f"{D1:%y%m%d}_Professor_PTC_snowHeight.tif", _hs())
+        from config import ProjectConfig
+        st = sc.check(ProjectConfig.from_toml(toml), new, D1, wx_hs_cm=_wx(0.0))
+        assert st["verdict"] == "PASS" and "skipped" in st["pair"]
+
+    def test_failed_previous_survey_is_not_the_reference(self, tmp_path, boundary):
+        # a held (FAILED) survey between the two must not be what we compare with
+        cfg, new = _pair_setup(tmp_path, boundary, _hs())
+        bad = _survey(tmp_path / "surveys" / "261115_Professor_PTC_snowHeight.tif", _hs(9.0))
+        sm.marker_path(bad, "FAILED").write_text("{}")
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0))
+        assert st["pair"]["previous_date"] == D0.isoformat() and st["verdict"] == "PASS"
+
+    def test_report_text_says_what_and_what_to_do(self, tmp_path, boundary):
+        cfg, new = _pair_setup(tmp_path, boundary, _broken(0.7, 5.0))
+        st = sc.check(cfg, new, D1, wx_hs_cm=_wx(0.0))
+        ready = {"flights": {"f1": {}}, "dsm": "/x/dsm.tif",
+                 "qa": {"status": "hold", "failed_checks": ["negative_fraction"],
+                        "alignment": {"images_submitted": 154, "images_reconstructed": 154},
+                        "final_dsm": "/x/odm/odm_dem/dsm.tif"}}
+        t = sc.report_text(st, "Widow", D1, ready)
+        for want in ("NOT PROCESSED", "station HS change", "blocks more than 3 m",
+                     "negative_fraction", "odm_orthophoto.tif", ".ACCEPT", ".READY"):
+            assert want in t, (want, t)

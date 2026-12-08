@@ -127,9 +127,11 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
   ~0 m of snow; `survey_check` cannot see an offset that small. Professor/Widow have no structures yet: the frame shift is
   delivered unchecked. Every READY body and group record carries the shift.
 - **Gates.** A failed per-DSM QA check, or a `survey_check` FAIL on the raw
-  difference, puts the group on hold with an alert instead of delivering. A
-  person then decides: `deliver --force-hold "reason"` (recorded) or
-  `resolve --skip "reason"`. Dates in `[process] review_dates` are processed
+  difference (frame, coverage, or change since the previous survey against
+  the station), puts the group on hold with an alert instead of delivering. A
+  person then decides: `deliver --force-hold "reason"` (QA), `deliver
+  --force-check "reason"` (a real change beyond the limits; writes `.ACCEPT`
+  for the chain), or `resolve --skip "reason"`. Dates in `[process] review_dates` are processed
   but always held. Surveys are delivered oldest first per path.
 - **GCP targets, record only** (Ron, 2026-12-01). After ODM the GCP finder
   looks for the fall-2026 survey targets in the photos, and each one it finds
@@ -201,7 +203,29 @@ the 10th percentile of HS inside the boundary. Over 2025-26 it ran from
   an alert, because a slope-wide storm can do this, and so can a partial
   datum shift.
 
-The report is written to `<analysis_dir>/survey_check_<date>.json`.
+- **Change since the previous survey** (Ron, 2026-12-08). The 12-07 Widow
+  survey was a failed ODM reconstruction (alignment fine, surface −6 to
+  +28 m off over most of the open slope); its p10 of +1.85 m only warned and
+  ~1.5 m of phantom snow reached SNOWPACK. The check now also differences the
+  survey against the previous RUNNING/DONE one on a 1 m grid, takes the median
+  change of each 10 m block, and compares it with the station's HS change
+  between the two flight hours (`--fetch-station` brings the record up to
+  date first). More than 40 % of blocks over 3 m off, or the median block over
+  2.5 m off: **FAIL**; 25 % / 1.5 m: **WARN**. Real pairs (22 of 2025-26
+  Little Professor, 4 of 2026-27) reached at most 17 % / 0.87 m, in December
+  wind loading; 12-07 Widow was 68 % / +4.85 m. A real change beyond the
+  limits (a large avalanche) is accepted by writing the reason into
+  `<survey stem>.ACCEPT` and renaming `.FAILED` to `.READY`; the producer's
+  `deliver --force-check "reason"` writes it. It never overrides the frame or
+  coverage FAIL. The first survey of a season is not paired. It does **not**
+  catch a sub-metre horizontal error (12-03 Sisters read −0.77 m, inside the
+  real range); the structures-vs-frame hold does.
+
+The report is written to `<analysis_dir>/survey_check_<date>.json`, and a
+plain-text version (`.txt`) is the body of the alert: verdict, the numbers,
+the producer's QA record, the orthophoto path and what to do. The producer
+runs the same check before delivering; a FAIL holds the group and its hold
+mail carries the report of every path.
 
 The marker's state lives in its file extension. The producer only ever creates
 `READY`; from then on the chain moves it along:

@@ -821,7 +821,7 @@ def order_problem(cfg_slope, date: dt.date) -> Optional[str]:
 
 
 def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, flights=(),
-            force_hold: Optional[str] = None, dry_run=False, force_check=False,
+            force_hold: Optional[str] = None, dry_run=False, force_check: Optional[str] = None,
             frame_shift: Optional[dict] = None, checkpoints: Optional[dict] = None) -> int:
     """Deliver one flight group's survey to every path in it. @returns exit code.
 
@@ -875,13 +875,23 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
         staged = stage / f"{yymmdd}_{name}_snowHeight.tif"
         print(f"{name}: raw difference against {sc.dem_path.name} …", flush=True)
         stats = raw_difference(dsm, sc.dem_path, staged)
-        chk = survey_check.survey_stats(staged, sc.boundary_kml)
-        verdict, msgs = survey_check.judge(chk)
+        # Level and change-since-the-previous-survey checks, as the chain's Step 0
+        # runs them; a FAIL here is never delivered (12-07 Widow, Ron 2026-12-08).
+        try:
+            import aws_ingest
+            aws_ingest.fetch_and_cache(sc)
+        except Exception as e:                   # judged on the record there is
+            print(f"{name}: station fetch failed: {type(e).__name__}: {e}")
+        chk = survey_check.check(sc, staged, date, accept=force_check)
+        verdict, msgs = chk.pop("verdict"), chk.pop("messages")
+        report = survey_check.report_text({**chk, "verdict": verdict, "messages": msgs},
+                                          name, date)
+        (stage / f"{name}_survey_check.txt").write_text(report)
         print(f"{name}: survey_check {verdict}: inside boundary p10 {chk.get('p10_m')} median "
               f"{chk.get('p50_m')} m, cover {chk['cover']:.0%} (whole raster p10 {stats.get('p10_m')}, "
               f"median {stats.get('p50_m')} m, {stats.get('negative_fraction') or 0:.0%} negative) "
               + " ".join(msgs), flush=True)
-        if verdict == "FAIL" and not force_check:
+        if verdict == "FAIL":
             rc = 2
             continue
         plan.append((name, sc, staged, stats, {"result": verdict, "messages": msgs, **chk}))
@@ -911,7 +921,9 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
                             "n_objects": (s or {}).get("n_objects")} for f, s in flight_states.items()},
             "dsm": str(dsm), "dem": str(sc.dem_path), "qa_json": str(qa_path), "source_copy": src_copy,
             "qa": _qa_summary(qa), "uas_pipeline_commit": _uas_commit(cfg),
-            "forced_on_hold": force_hold, "frame_shift": frame_shift, "gcp_checkpoints": checkpoints,
+            "forced_on_hold": force_hold,
+            "accepted_change": force_check if any("was accepted" in m for m in chk["messages"]) else None,
+            "frame_shift": frame_shift, "gcp_checkpoints": checkpoints,
             "snow_height": stats, "survey_check": chk,
             "tif_sha256": sha256(staged),
         }
@@ -923,6 +935,11 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
         import shutil
         shutil.copyfile(staged, tmp)
         os.replace(tmp, final)
+        # Only where the reason overrode this path's change FAIL: the chain's Step 0
+        # reads it (survey_check.accept_reason), and another path of the group must
+        # not inherit an acceptance nobody gave it.
+        if force_check and any("was accepted" in m for m in chk["messages"]):
+            final.with_suffix(".ACCEPT").write_text(force_check.strip() + "\n")
         rtmp = sc.survey_dir / f".{ready.name}.partial"
         rtmp.write_text(json.dumps(body, indent=2) + "\n")
         os.replace(rtmp, ready)
@@ -1252,12 +1269,27 @@ def run_group(cfg, gid) -> int:
                 g["reason"] = ("QA held: " + "; ".join(filter(None, [", ".join(dsm_checks_failed(q, fs)),
                                                                      crosscheck_problem(q, fs)]))) if d == 5 else \
                     "delivery refused (order or survey_check); see log"
+                # The survey_check reports of every path (deliver writes them), so the
+                # mail says what was wrong rather than "see log".
+                reps = sorted((work_dir(cfg) / "deliveries" / gid).glob("*_survey_check.txt"))
+                checks = "\n\n".join(r.read_text().rstrip() for r in reps)
+                failed_paths = [r.name.split("_survey_check")[0] for r in reps
+                                if ": FAIL\n" in r.read_text().splitlines()[0] + "\n"]
+                if d != 5 and failed_paths:
+                    g["reason"] = f"survey_check FAILED for {', '.join(failed_paths)}"
                 _alert(cfg, cfg["slopes"][group_slopes(cfg, g["group"])[0]]["site"],
-                       f"{gid} on HOLD, not delivered",
-                       f"{g['reason']}.\n\nQA: {json.dumps(_qa_summary(q), indent=1)[:3000]}\n\n"
+                       f"{gid} on HOLD, not delivered" + (f": survey check FAILED ({', '.join(failed_paths)})"
+                                                         if d != 5 and failed_paths else ""),
+                       f"{g['reason']}. Nothing of this flight group was delivered (its paths go "
+                       f"together).\n\n" + (f"{checks}\n\n" if d != 5 and checks else "")
+                       + f"QA: {json.dumps(_qa_summary(q), indent=1)[:3000]}\n\n"
                        f"Deliver anyway: survey_producer.py --config {cfg['_path']} deliver --date "
                        f"{g['date']} --group {g['group']} --qa {qa} --flights {' '.join(g['flights'])} "
-                       f"{'--frame-shifted ' if fs else ''}--force-hold \"reason\"\nOr drop it: survey_producer.py --config {cfg['_path']} "
+                       f"{'--frame-shifted ' if fs else ''}"
+                       + ("--force-hold \"reason\"" if d == 5 else
+                          "--force-check \"reason\"   (only if the change is real; it also "
+                          "lets the chain accept it)")
+                       + f"\nOr drop it: survey_producer.py --config {cfg['_path']} "
                        f"resolve --id {gid} --skip \"reason\"\nLog: {g['log']}")
                 rc = 5
     except Exception as e:
@@ -1421,7 +1453,10 @@ def main(argv=None) -> int:
     d.add_argument("--qa", required=True, type=Path, help="process_flight qa.json")
     d.add_argument("--flights", nargs="*", default=[], help="S3 flight folders processed")
     d.add_argument("--force-hold", metavar="REASON", help="deliver although QA held; recorded")
-    d.add_argument("--force-check", action="store_true", help="deliver although survey_check FAILs")
+    d.add_argument("--force-check", metavar="REASON", default=None,
+                   help="deliver although survey_check's change check FAILs (a real large "
+                        "change): the reason is kept in the READY and in <stem>.ACCEPT, which "
+                        "the chain's Step 0 honours. Frame and coverage FAILs are never delivered")
     d.add_argument("--frame-shifted", action="store_true",
                    help="deliver the frame-shifted DSM run-group recorded for this group ([rtk_base])")
     d.add_argument("--dry-run", action="store_true")

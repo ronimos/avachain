@@ -279,6 +279,11 @@ the other frame reads ~12 m of snow; the producer's rules are in
 surveys would have to move with it. `survey_check.py` (Step 0 of the survey run)
 FAILs a survey whose shallowest 10 % inside the boundary reads > 6 m from zero,
 and WARNs above 1.5 m. Last season's 23 surveys read −0.57 to +0.69 m.
+Since 2026-12-08 it also FAILs a change since the previous survey that the
+station cannot explain (> 40 % of 10 m blocks > 3 m off the station's ΔHS, or
+the median block > 2.5 m off; real pairs ≤ 17 % / 0.87 m): the 12-07 Widow
+ODM reconstruction failure (68 % / +4.85 m) only warned and reached SNOWPACK.
+The producer runs it before delivering; `<stem>.ACCEPT` overrides a real one.
 
 EPSG:32613 (WGS84/UTM 13N) must never appear as a reprojection target;
 `tests/test_raster_crs.py` fails if it does. pyproj treats 6342→32613 as a

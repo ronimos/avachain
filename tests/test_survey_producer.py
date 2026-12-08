@@ -907,3 +907,91 @@ def test_repo_toml_gcp_check_is_record_only():
         c = cfg["gcp_check"][group]
         assert c["csv"].startswith("/home/avachain/data/static/")
         assert not {"max_median_dz_m", "min_points", "alert"} & set(c)
+
+
+# --------- Change since the previous survey (Ron, 2026-12-08) ---------
+# 12-07 Widow: a failed ODM reconstruction was delivered (p10 +1.85 m only
+# warned) and reached SNOWPACK. survey_check's change check now runs here too.
+
+def _previous_widow(tmp_path, hs_value: float):
+    """A DONE Widow survey on 11-20, on the DEM grid, reading `hs_value` everywhere."""
+    import survey_markers as sm
+    sd = tmp_path / "Widow" / "surveys"
+    sd.mkdir(parents=True, exist_ok=True)
+    tif = _raster(sd / "261120_Widow_snowHeight.tif", np.full((200, 200), hs_value, "float32"),
+                  X0, Y0, 0.5)
+    sm.marker_path(tif, "DONE").write_text("{}")
+    return tif
+
+
+def test_deliver_refuses_a_change_the_weather_cannot_explain(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    _previous_widow(tmp_path, -4.0)          # new reads ~+1 m: +5 m everywhere, no station change
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 2
+    assert not list((tmp_path / "Widow" / "surveys").glob("261129_*"))
+    assert not (tmp_path / "Professor_PTC" / "surveys").exists() or \
+        not list((tmp_path / "Professor_PTC" / "surveys").glob("261129_*"))    # a group goes together
+    rep = (sp.work_dir(cfg) / "deliveries" / "261129_profwidow" / "Widow_survey_check.txt").read_text()
+    assert rep.startswith("Widow survey 2026-11-29") and ": FAIL" in rep.splitlines()[0]
+    assert "does not match the weather" in rep
+
+
+def test_force_check_delivers_and_leaves_an_accept_for_the_chain(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    _previous_widow(tmp_path, -4.0)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa, force_check="slope-wide avalanche, Ron") == 0
+    sd = tmp_path / "Widow" / "surveys"
+    assert (sd / "261129_Widow_snowHeight.ACCEPT").read_text().startswith("slope-wide avalanche")
+    body = json.loads((sd / "261129_Widow_snowHeight.READY").read_text())
+    assert body["accepted_change"].startswith("slope-wide") and body["survey_check"]["result"] == "WARN"
+    # Professor had no change problem: the reason was not given for it
+    pd_ = tmp_path / "Professor_PTC" / "surveys"
+    assert (pd_ / "261129_Professor_PTC_snowHeight.READY").exists()
+    assert not (pd_ / "261129_Professor_PTC_snowHeight.ACCEPT").exists()
+    assert json.loads((pd_ / "261129_Professor_PTC_snowHeight.READY").read_text())["accepted_change"] is None
+
+
+def test_deliver_passes_a_consistent_change(tmp_path):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    _previous_widow(tmp_path, 0.9)           # +0.1 m: fine
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0
+    body = json.loads((tmp_path / "Widow/surveys/261129_Widow_snowHeight.READY").read_text())
+    assert body["survey_check"]["result"] == "PASS"
+    assert body["survey_check"]["pair"]["previous_date"] == "2026-11-20"
+
+
+def test_run_group_hold_mail_carries_the_survey_check_report(tmp_path, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(sp, "_alert", lambda cfg, site, subj, body: bodies.append((subj, body)))
+    cfg = _pcfg(tmp_path)
+    cfg["rtk_base"] = {"sisters": dict(RTK_BASE)}
+    cfg["paths"].update(nodeodm_lock=str(tmp_path / "lock"), uas_pipeline=str(tmp_path))
+    cfg["_path"] = tmp_path / "p.toml"
+    gid = "261203_sisters"
+    work = sp.group_dir(cfg, gid) / "work"
+    work.mkdir(parents=True)
+    s = [-1.118, 0.435, -0.746]                  # agrees with the frame: no frame hold
+    (work / "qa.json").write_text(json.dumps({
+        "status": "hold", "final_dsm": str(work / "dsm.tif"),
+        "shift_applied": {"source": "structures", "enu_m": s},
+        "structures": {"shift_enu_m": s, "applied": True},
+        "checks": [{"name": "structures_used", "pass": True}]}))
+    sp.write_group(cfg, gid, {"id": gid, "date": "2026-12-03", "group": "sisters", "flights": [], "log": "l"})
+    monkeypatch.setattr(sp, "build_inputs", lambda c, g: {"structures": {"csv": "s", "ref": "r"},
+                                                         "flight": tmp_path, "ground": "g",
+                                                         "polygon": _poly(tmp_path)})
+    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+
+    def refused(*a, **k):
+        d = sp.work_dir(cfg) / "deliveries" / gid
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "Sisters_survey_check.txt").write_text(
+            "Sisters survey 2026-12-03 (x.tif): FAIL\nNOT PROCESSED\nWhy:\n  - does not match the weather\n")
+        return 2
+    monkeypatch.setattr(sp, "deliver", refused)
+    assert sp.run_group(cfg, gid) == 5
+    g = sp.read_group(cfg, gid)
+    assert g["status"] == "hold" and g["reason"] == "survey_check FAILED for Sisters"
+    (subj, body), = bodies
+    assert "survey check FAILED (Sisters)" in subj
+    assert "does not match the weather" in body and '--force-check "reason"' in body

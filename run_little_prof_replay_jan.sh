@@ -89,6 +89,9 @@ LOGFILE="$LOG_DIR/little_prof_replay_jan_${TIMESTAMP}.log"
 # FAILED however the run ends. --snapshot is a manual rerun: no claim.
 MARKERS="python $PROJECT_DIR/src/avachain/survey_markers.py --toml $TOML"
 CLAIMED=""
+# Set by a check that stops the run on purpose: the alert then carries its report.
+FAIL_DETAIL=""
+FAIL_SUBJECT=""
 CURRENT_STEP="setup"
 # Season analytics (metrics.py, docs/analytics_design.md). Never fails a run.
 METRICS="python $PROJECT_DIR/src/avachain/metrics.py --toml $TOML"
@@ -113,7 +116,11 @@ _finish_marker() {
         $MARKERS finish --survey-date "$CLAIMED" --status DONE --exit-code 0             --log "$LOGFILE" --output "$AVA_SCENARIOS_DIR"
     else
         $MARKERS finish --survey-date "$CLAIMED" --status FAILED --exit-code $rc             --step "$CURRENT_STEP" --log "$LOGFILE"
-        $ALERT --subject "survey $CLAIMED FAILED (exit $rc) at $CURRENT_STEP"             --body "Fix the cause, then rename the survey's .FAILED marker to .READY to retry."             --log "$LOGFILE" || true
+        if [[ -n "$FAIL_DETAIL" ]]; then
+            $ALERT --subject "survey $CLAIMED NOT PROCESSED: $FAIL_SUBJECT"                 --body "$FAIL_DETAIL" --log "$LOGFILE" || true
+        else
+            $ALERT --subject "survey $CLAIMED FAILED (exit $rc) at $CURRENT_STEP"                 --body "Fix the cause, then rename the survey's .FAILED marker to .READY to retry."                 --log "$LOGFILE" || true
+        fi
     fi
 }
 trap _finish_marker EXIT
@@ -161,17 +168,26 @@ SECONDS=0
 SNAPSHOT_ARG=""
 [[ -n "$SNAPSHOT_DATE" ]] && SNAPSHOT_ARG="--snapshot-date $SNAPSHOT_DATE"
 
-# Step 0: is the survey in the ground DEM's vertical frame (survey_check.py)?
-# A geoid/ellipsoid mix reads ~12 m of snow everywhere and nothing downstream
-# would stop it, so FAIL ends the run here, before any state changes (Ron,
-# 2026-11-07). WARN (no near-bare ground) alerts and carries on.
-echo ">>> Step 0: Survey vertical-frame check"
-CURRENT_STEP="Step 0: Survey vertical-frame check"
+# Step 0: survey_check.py. FAIL ends the run here, before any state changes,
+# and the alert carries its report; WARN alerts with it and carries on.
+#  - frame: a geoid/ellipsoid mix reads ~12 m of snow everywhere and nothing
+#    downstream would stop it (Ron, 2026-11-07);
+#  - change since the previous survey against the station: a failed ODM
+#    reconstruction (12-07 Widow, +4.6 m median, 68% of blocks > 3 m off) only
+#    warned and reached SNOWPACK (Ron, 2026-12-08). --fetch-station brings the
+#    station record up to the flight hour first; Step 0b's fetch is then a no-op.
+echo ">>> Step 0: Survey check (frame, change since the previous survey)"
+CURRENT_STEP="Step 0: Survey check"
 check_rc=0
-python $PROJECT_DIR/src/avachain/survey_check.py --toml $TOML --survey-date $SURVEY_DATE     --json "$AVA_ANALYSIS_DIR/survey_check_$SURVEY_DATE.json" || check_rc=$?
+CHECK_TXT="$AVA_ANALYSIS_DIR/survey_check_$SURVEY_DATE.txt"
+python $PROJECT_DIR/src/avachain/survey_check.py --toml $TOML --survey-date $SURVEY_DATE     --fetch-station --json "$AVA_ANALYSIS_DIR/survey_check_$SURVEY_DATE.json"     --text "$CHECK_TXT" || check_rc=$?
 if [[ $check_rc -eq 3 ]]; then
-    $ALERT --subject "survey $SURVEY_DATE: frame check WARN (run continues)"         --body "survey_check.py found no near-bare ground; see $AVA_ANALYSIS_DIR/survey_check_$SURVEY_DATE.json"         --log "$LOGFILE" || true
+    $ALERT --subject "survey $SURVEY_DATE processed with a WARNING (survey check)"         --body "$(cat "$CHECK_TXT" 2>/dev/null || echo "no report: $CHECK_TXT")"         --log "$LOGFILE" || true
 elif [[ $check_rc -ne 0 ]]; then
+    if [[ -s "$CHECK_TXT" ]]; then
+        FAIL_DETAIL=$(cat "$CHECK_TXT")
+        FAIL_SUBJECT="survey check FAILED"
+    fi
     exit $check_rc
 fi
 echo ""
