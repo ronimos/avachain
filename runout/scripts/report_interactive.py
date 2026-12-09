@@ -457,6 +457,8 @@ def build_payload(horizons, cycle_date, reasons=None, pending=None):
         pw = road.get('fraction_reached_weighted')
         slot.update({
             'p_road': pw if pw is not None else road.get('fraction_reached', 0.0),
+            # trigger_spread band, [lo, hi] or None (cycle_products.load_cycle)
+            'p_band': (hz.get('spread') or {}).get('band'),
             'n_scen': int(road.get('n_scenarios') or len(scen)),
             'n_rep': int(road.get('n_scenarios_represented')
                          or road.get('n_scenarios') or len(scen)),
@@ -750,6 +752,7 @@ JS = r"""
     const title = document.createElement('div'); title.className = 'imap-title';
     title.innerHTML = '<b>' + s.day + '</b> (' + s.name + '), valid ' + s.valid +
       (s.missing ? (s.pending ? '<br>still running' : s.reason ? '<br>no release' : '<br>no forecast') : '<br>P(reach road) = ' + s.p_road.toFixed(2) +
+       (s.p_band ? ' (' + s.p_band[0].toFixed(2) + '\u2013' + s.p_band[1].toFixed(2) + ' across triggers)' : '') +
        ', ' + s.n_reached + ' of ' + s.n_scen +
        (s.n_rep && s.n_rep != s.n_scen ? ' distinct runouts (' + s.n_rep + ' scenarios)' : ' scenarios') +
        ' reach the road');

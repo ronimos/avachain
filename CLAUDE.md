@@ -588,6 +588,18 @@ scoured clusters.
   is NOT similarity merging in general: 12-01 measured that looser thresholds
   cost real probability error for little saving (scratch/ron/merge_similar/).
   Depth percentiles never merge.
+- **The report's uncertainty band is the spread across triggers** (Ron,
+  2026-12-02; `runout/scripts/trigger_spread.py`). P(reach road) is computed
+  per trigger (per shot in a shot set, where a shot that does not release is
+  0), and the band is the trigger-weighted mean ± 1 SD, clipped to [0, 1].
+  Its mean is the published weighted P: runs map back to scenarios through
+  the release view's `summary.csv` and `merged_scenarios.json` (a scenario
+  in a near group takes the mean of the runs that list it). It is not a
+  confidence interval and has no model error in it. The Wilson interval
+  stays on the unweighted fraction only. Both runs of a near group list the
+  whole group, so count represented scenarios as distinct ids
+  (`avalanche_stack.n_represented`; summing list lengths reported
+  "9 runouts (135)" for 75 scenarios until 12-02).
 
 ## ODM survey producer on cron
 

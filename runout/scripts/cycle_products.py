@@ -40,6 +40,7 @@ import avalanche_helpers as h
 import avalanche_stack as st
 import build_viewer
 import report_interactive as ri
+import trigger_spread as tsp
 
 from .manifest import PIPELINE_VERSION
 
@@ -139,6 +140,7 @@ def load_cycle(cycle_dir):
             'dem': dem,
             'manifest': manifest['horizons'][label],
         })
+        horizons[-1]['spread'] = tsp.horizon_spread(horizons[-1])
     return manifest, horizons
 
 
@@ -282,8 +284,11 @@ def plot_small_multiples(horizons, dpi=120):
                 logging.debug(f"reference points not drawn: {e}")
         pw = hz['road'].get('fraction_reached_weighted')
         p = pw if pw is not None else hz['road'].get('fraction_reached', 0.0)
+        band = _band(hz.get('spread'))
         ax.set_title(f"{hz['name']}  valid {hz['manifest']['valid_date']}\n"
-                     f"P(reach road) = {p:.2f}", fontsize=10, fontfamily=FONT)
+                     f"P(reach road) = {p:.2f}"
+                     + (f" ({band} across triggers)" if band else ''),
+                     fontsize=10, fontfamily=FONT)
         ax.set_aspect('equal')
         ax.set_xticks([])
         ax.set_yticks([])
@@ -600,6 +605,7 @@ REPORT_TEMPLATE = """<!DOCTYPE html>
 <thead><tr>
   <th class="l">Horizon</th><th>Valid</th><th>Scenarios</th>
   <th>Reached road</th><th>P(reach road)<br>weighted</th>
+  <th>Spread across<br>triggers (&plusmn;1 SD)</th>
   <th>P(reach road)<br>unweighted, 95% CI</th>
   <th>Nearest miss{% if nm_ref %}<br>(to where the path<br>crosses the road){% endif %}</th><th>Max runout (m)</th>
 </tr></thead>
@@ -611,6 +617,7 @@ REPORT_TEMPLATE = """<!DOCTYPE html>
   <td>{{ hz.n_label }}</td>
   <td>{{ hz.n_reached }}</td>
   <td>{{ hz.p_w }}</td>
+  <td>{% if hz.band %}{{ hz.band }}<br><small>{{ hz.band_note }}</small>{% else %}-{% endif %}</td>
   <td>{{ hz.p_u }} [{{ hz.ci_lo }}, {{ hz.ci_hi }}]</td>
   <td class="l">{% if hz.nm %}{{ hz.nm.scenario }}: {{ "%.0f"|format(hz.nm.distance_short_m) }} m short,
       weight {{ "%.4f"|format(hz.nm.scenario_probability) }}{% if hz.nm.rank %}, rank {{ hz.nm.rank }} of {{ hz.nm.n }}{% endif %}{% else %}-{% endif %}</td>
@@ -658,6 +665,7 @@ Physics {{ physics_name }} [{{ physics_hash }}], {{ friction_model }}{{ friction
 sim type {{ sim_type }}, reach threshold {{ reach_threshold }} m, entrainment {{ ent_mode }},
 depths {{ depth_convention }}. Pipeline v{{ version }}{% if git %} ({{ git }}){% endif %}{% if avaframe %}, AvaFrame {{ avaframe }}{% endif %}.
 {% if absolute_weights %}Probabilities are per shot fired: each explosive-control shot carries an equal share, and a shot that does not release counts as not reaching.{% else %}Probabilities are the weighted fraction of snowpack scenarios whose flow reaches a location, conditional on release.{% endif %}
+The spread across triggers is the trigger-weighted mean &plusmn; one standard deviation of P(reach road) computed separately for each {% if absolute_weights %}shot{% else %}trigger location{% endif %} (with its range in small type): how much the answer depends on where the slope releases. It is not a confidence interval and does not include model error.
 <a href="details.html">Details</a>, <a href="viewer.html">Viewer</a>, <a href="scenarios.xlsx">Scenario table</a>.
 </div>
 {% if imap_data %}<script type="application/json" id="imap-data">{{ imap_data }}</script>
@@ -715,6 +723,26 @@ DETAILS_TEMPLATE = """<!DOCTYPE html>
 {% endfor %}
 </body></html>
 """
+
+
+def _band(spread):
+    # '0.09-0.98' for the trigger band, '' when there is none
+    # @param spread: dict from trigger_spread.horizon_spread, or None
+    # @returns: str
+    if not spread:
+        return ''
+    lo, hi = spread['band']
+    return f"{lo:.2f}\u2013{hi:.2f}"
+
+
+def _band_note(spread):
+    # 'range 0.00-1.00 over 7 triggers'
+    # @param spread: dict or None
+    # @returns: str
+    if not spread:
+        return ''
+    return (f"range {spread['min']:.2f}\u2013{spread['max']:.2f} "
+            f"over {spread['n_triggers']} triggers")
 
 
 def _fmt(v, nd=2):
@@ -888,6 +916,8 @@ def build_report(cycle_dir, manifest, horizons, dpi=120):
             'n_label': _n_label(road),
             'p_w': _fmt(pw if pw is not None else road.get('fraction_reached')),
             'p_u': _fmt(road.get('fraction_reached')),
+            'band': _band(hz.get('spread')),
+            'band_note': _band_note(hz.get('spread')),
             'ci_lo': _fmt(ci[0]), 'ci_hi': _fmt(ci[1]),
             'nm': nearest_miss_with_rank(hz, (dists or {}).get(hz['label'])),
             'max_runout': _fmt(hz['df']['runout_max_m'].max(), 0)
@@ -1036,6 +1066,12 @@ def write_xlsx(cycle_dir, manifest, horizons):
             'p_reach_unweighted': road.get('fraction_reached'),
             'ci_low': road.get('wilson_95_ci', [None, None])[0],
             'ci_high': road.get('wilson_95_ci', [None, None])[1],
+            'trigger_band_low': (hz.get('spread') or {}).get('band', [None, None])[0],
+            'trigger_band_high': (hz.get('spread') or {}).get('band', [None, None])[1],
+            'trigger_sd': (hz.get('spread') or {}).get('sd'),
+            'trigger_p_min': (hz.get('spread') or {}).get('min'),
+            'trigger_p_max': (hz.get('spread') or {}).get('max'),
+            'n_triggers': (hz.get('spread') or {}).get('n_triggers'),
             'nearest_miss': nm.get('scenario'),
             'nearest_miss_short_m': nm.get('distance_short_m'),
             'nearest_miss_weight': nm.get('scenario_probability'),
@@ -1054,6 +1090,12 @@ def write_xlsx(cycle_dir, manifest, horizons):
         pd.DataFrame(summary).to_excel(xw, sheet_name='summary', index=False)
         if refs:
             pd.DataFrame(refs).to_excel(xw, sheet_name='reference_points', index=False)
+        trig = [{'horizon': hz['name'], 'trigger_cluster': int(c),
+                 'p_reach_road': v['p'], 'trigger_weight': v['weight']}
+                for hz in horizons for c, v in ((hz.get('spread') or {})
+                                                .get('per_trigger') or {}).items()]
+        if trig:
+            pd.DataFrame(trig).to_excel(xw, sheet_name='triggers', index=False)
         for hz in horizons:
             hz['df'].to_excel(xw, sheet_name=hz['name'].replace('+', '_'), index=False)
         pd.DataFrame([{

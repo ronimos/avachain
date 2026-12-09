@@ -59,10 +59,16 @@ def n_represented(scenarios):
     # runs scenarios with identical inputs once, with the summed
     # scenario_probability and their ids in params 'merged_scenarios'
     # (Ron, 2026-11-18); a run without it stands for itself.
+    # A near-identical group runs twice (2026-12-01) and both runs list the
+    # whole group, so count distinct ids, not list lengths (summing gave
+    # "9 runouts (135)" for Professor's 75-scenario set on 12-02).
     # @param scenarios: iterable of scenario dicts (with 'params')
     # @returns: int
-    return sum(len((sc.get('params') or {}).get('merged_scenarios') or [None])
-               for sc in scenarios)
+    ids = set()
+    for sc in scenarios:
+        own = sc.get('scenario_id')
+        ids.update((sc.get('params') or {}).get('merged_scenarios') or [own if own else id(sc)])
+    return len(ids)
 
 
 def runs_label(n_runs, n_rep=None):
