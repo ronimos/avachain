@@ -12,6 +12,10 @@ slopes = ["Professor_PTC", "Widow", "Sisters"]
 [s3]
 bucket     = "caic-survey-data"
 raw_prefix = "avachain/raw"       # raw/<YYMMDD>_<site>_<sz|full>_rtk/ (flat: JPGs + DJI MRK/OBS/NAV/RTK)
+# After each delivery the final shifted DSM (NAD83(2011), labelled 6342) goes to
+# <dsm_prefix>/<site>/<YYMMDD>_<site>_<sz|full>_odm_dsm.tiff, one folder per slope
+# (Ron, 2026-12-11); Professor + Widow are cut to each path's DEM extent. Remove to stop.
+dsm_prefix = "avachain/dsm"
 region     = "us-west-2"
 profile    = ""                   # "" = the default AWS profile of the user cron runs as
 
