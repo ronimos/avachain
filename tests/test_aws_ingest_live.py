@@ -265,3 +265,31 @@ def test_cache_write_leaves_another_writers_temp_file_alone(cache_dir):
     assert other.read_bytes() == b"another writer, mid-write"
     assert pd.read_parquet(cache_dir / "TOP.parquet")["TA"].tolist() == [-3.0]
     assert sorted(p.name for p in cache_dir.iterdir()) == ["TOP.parquet", "TOP.parquet.tmp"]
+
+
+def test_library_call_uses_the_slope_cache_dir(tmp_path, monkeypatch):
+    """A library caller (survey_check --fetch-station, survey_producer deliver)
+    never runs main(), so the module global stays at its code-tree default.
+    fetch_and_cache must read and write cfg.weather_cache_dir: until 12-13 it
+    looked under the code tree, found no cache and every survey's Step 0 fetch
+    was skipped ("station fetch failed")."""
+    monkeypatch.delenv("AVACHAIN_AS_OF", raising=False)
+    wrong = tmp_path / "code_tree" / "outputs" / "weather"
+    slope_dir = tmp_path / "work" / "weather"
+    cfg = _cfg()
+    cfg.weather_cache_dir = slope_dir
+    eng, raw = _engine(TIMES)
+    full = _csv_frame(raw)
+    seed = convert_caic_frame(full[full.index <= "2026-01-12 06:00"],
+                              station=station_config_from_cfg(cfg, "summit"))
+    seed = seed.reset_index().rename(columns={"time": "timestamp"})
+    seed["timestamp"] = pd.to_datetime(seed["timestamp"], utc=True)
+    monkeypatch.setattr(aws_ingest, "WEATHER_CACHE_DIR", slope_dir)   # seed it there
+    aws_ingest._write_cache("TOP", seed)
+    monkeypatch.setattr(aws_ingest, "WEATHER_CACHE_DIR", wrong)       # as a library caller sees it
+    n = aws_ingest.fetch_and_cache(cfg, until=pd.Timestamp("2026-01-14 00:00", tz="UTC"),
+                                   engine=eng)
+    assert n > 0
+    got = aws_ingest.load_cache("TOP", slope_dir)
+    assert got["timestamp"].max() == pd.Timestamp("2026-01-14 00:00", tz="UTC")
+    assert not wrong.exists()

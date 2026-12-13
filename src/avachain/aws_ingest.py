@@ -71,15 +71,26 @@ CACHE_COLS = [
     "HS",          # snow height (cm) — SMET units_multiplier=0.01 gives m
 ]
 
+# Fallback only. The cache lives at the slope's cfg.weather_cache_dir
+# (/home/avachain/work/weather on the host), so every entry point taking a cfg
+# resolves it from there: _cache_dir(cfg). Until 2026-12-13 only main() set
+# this global, so library callers (survey_check --fetch-station at a survey
+# run's Step 0, survey_producer deliver) looked under the code tree, found no
+# cache and skipped the fetch with a "station fetch failed" line.
 WEATHER_CACHE_DIR = Path(__file__).parent.parent.parent / "outputs" / "weather"
 
 
-def cache_path(station_id: str) -> Path:
-    return WEATHER_CACHE_DIR / f"{station_id}.parquet"
+def _cache_dir(cfg=None) -> Path:
+    d = getattr(cfg, "weather_cache_dir", None) if cfg is not None else None
+    return Path(d) if d else WEATHER_CACHE_DIR
 
 
-def load_cache(station_id: str) -> pd.DataFrame:
-    p = cache_path(station_id)
+def cache_path(station_id: str, cache_dir: Path | None = None) -> Path:
+    return Path(cache_dir or WEATHER_CACHE_DIR) / f"{station_id}.parquet"
+
+
+def load_cache(station_id: str, cache_dir: Path | None = None) -> pd.DataFrame:
+    p = cache_path(station_id, cache_dir)
     if not p.exists():
         return pd.DataFrame(columns=CACHE_COLS)
     df = pd.read_parquet(p)
@@ -87,8 +98,9 @@ def load_cache(station_id: str) -> pd.DataFrame:
     return df
 
 
-def last_cached_timestamp(station_id: str) -> pd.Timestamp | None:
-    df = load_cache(station_id)
+def last_cached_timestamp(station_id: str,
+                          cache_dir: Path | None = None) -> pd.Timestamp | None:
+    df = load_cache(station_id, cache_dir)
     if df.empty:
         return None
     return df["timestamp"].max()
@@ -131,20 +143,22 @@ def seed_cache_from_csv(station_id: str, csv_path: Path, cfg,
         print(f"    [{station_id}] dry-run: not written")
         return 0
 
-    _write_cache(station_id, df)
-    print(f"    [{station_id}] wrote {cache_path(station_id)}")
+    d = _cache_dir(cfg)
+    _write_cache(station_id, df, d)
+    print(f"    [{station_id}] wrote {cache_path(station_id, d)}")
     return len(df)
 
 
-def _write_cache(station_id: str, df: pd.DataFrame) -> None:
+def _write_cache(station_id: str, df: pd.DataFrame,
+                 cache_dir: Path | None = None) -> None:
     # Write through a temp file and rename, so a crash never leaves a
     # half-written cache for smet_append to read. The temp name is per
     # process: two slopes share a station cache (Widow and Professor_PTC both
     # use CAABT, 2026-11-17) under separate cron locks, and one fixed name let
     # a second writer truncate the first's temp file before its rename.
     import os
-    WEATHER_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    dst = cache_path(station_id)
+    dst = cache_path(station_id, cache_dir)
+    dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_suffix(f".parquet.{os.getpid()}.tmp")
     try:
         df.to_parquet(tmp, index=False)
@@ -178,11 +192,12 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
         as_of = replay_as_of()
         until = pd.Timestamp(as_of) if as_of is not None else pd.Timestamp.now(tz="UTC")
     until = _utc(until).floor("h")
-    last = last_cached_timestamp(sid)
+    cdir = _cache_dir(cfg)
+    last = last_cached_timestamp(sid, cdir)
     if since is None:
         if last is None:
             raise FileNotFoundError(
-                f"no station cache at {cache_path(sid)}; seed it first with "
+                f"no station cache at {cache_path(sid, cdir)}; seed it first with "
                 f"`aws_ingest.py --toml <slope_config.toml> --from-csv` or "
                 f"`--since YYYY-MM-DD`")
         since = last - pd.Timedelta(hours=OVERLAP_H)
@@ -216,12 +231,12 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
         print(f"    [{sid}] dry-run: not written")
         return 0
 
-    cached = load_cache(sid)
+    cached = load_cache(sid, cdir)
     # fetched rows win over cached ones of the same hour (the overlap)
     combined = pd.concat([cached, new], ignore_index=True) \
         .drop_duplicates(subset=["timestamp"], keep="last") \
         .sort_values("timestamp").reset_index(drop=True)
-    _write_cache(sid, combined)
+    _write_cache(sid, combined, cdir)
     print(f"    [{sid}] cached {len(new)} rows (total: {len(combined)})")
     return len(new)
 
