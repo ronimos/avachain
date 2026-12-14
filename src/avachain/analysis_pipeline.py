@@ -35,7 +35,7 @@ import rasterio
 # ---------------------------------------------------------------------------
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from config import ProjectConfig, RASTER_EPSG, replay_as_of
+from config import ProjectConfig, RASTER_EPSG
 from snowpack_io import (load_dataset, load_boundaries, kml_to_mask,
                          snapshot_time_index)
 from snowpack_analysis import (
@@ -75,11 +75,8 @@ def default_snapshot_date() -> str:
     operational scripts call analyze/scenarios without --snapshot-date, so
     every operational run would have analysed January 18.
     """
-    as_of = replay_as_of()
-    if as_of is not None:
-        return as_of.date().isoformat()
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).date().isoformat()
+    from config import default_cycle_date
+    return default_cycle_date()
 
 
 def resolve_snapshot_date(value) -> str:

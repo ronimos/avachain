@@ -105,8 +105,18 @@ echo ""
 cd "$PROJECT_DIR"
 
 SECONDS=0
-SNAPSHOT_ARG=""
-[[ -n "$SNAPSHOT_DATE" ]] && SNAPSHOT_ARG="--snapshot-date $SNAPSHOT_DATE"
+# One cycle date for the whole run, resolved once here. Left to each step,
+# analysis and runout each took today's UTC date when they started, so a run
+# crossing 00:00 UTC (17:00 MST) published under one date and ran the runout
+# on the next (Professor 12-12 survey run, 2026-12-13). SNAPSHOT_DATE stays
+# empty unless --snapshot was given: the markers and RUNOUT_DAYS read it.
+if [[ -n "$SNAPSHOT_DATE" ]]; then
+    CYCLE_DATE=$SNAPSHOT_DATE
+else
+    CYCLE_DATE=$(python $PROJECT_DIR/src/avachain/config.py --print-cycle-date)
+fi
+SNAPSHOT_ARG="--snapshot-date $CYCLE_DATE"
+echo "Cycle date: $CYCLE_DATE"
 
 echo ">>> Step 1: Fetch latest station data"
 step1_start=$SECONDS
