@@ -11,7 +11,7 @@ change: this module only delivers ``YYMMDD_<path>_snowHeight.tif`` and then
         --group profwidow --dsm <final shifted ODM DSM> --qa <qa.json> \\
         [--flights F ...] [--force-hold "reason"] [--dry-run]
     python src/avachain/survey_producer.py --config ... upload-dsm --date 2026-11-29 \\
-        --group profwidow [--dsm <final shifted ODM DSM>] [--dry-run]
+        --group profwidow [--dsm <final shifted ODM DSM>] [--dry-run] [--overwrite]
 
 poll (cron, every 10 min). Lists ``raw/`` and tracks each flight folder in
 ``<work_dir>/flights/<folder>/state.json``. There is no upload-done object (Ron,
@@ -186,6 +186,19 @@ def s3_list(cfg, latest: Optional[dict] = None) -> dict:
         if name and "/" not in name:          # skip the folder's own 0-byte key
             folders[folder][name] = int(o["Size"])
     return folders
+
+
+def s3_head(cfg, key) -> Optional[dict]:
+    """The object's head (size, ETag, metadata), or None when there is no such key.
+    Any other error (403, network) raises: never read it as "not there"."""
+    try:
+        out = _aws(cfg, "s3api", "head-object", "--bucket", cfg["s3"]["bucket"], "--key", key,
+                   "--output", "json")
+    except RuntimeError as e:
+        if "(404)" in str(e) or "Not Found" in str(e):
+            return None
+        raise
+    return json.loads(out) if out.strip() else None
 
 
 def s3_uri(cfg, folder, name="") -> str:
@@ -863,7 +876,8 @@ def path_dsm(dsm_path, out_path, bounds=None, strip_rows=2048) -> dict:
                 "width": int(win.width), "height": int(win.height),
                 "compress": "deflate", "predictor": 3, "tiled": True,
                 "blockxsize": 512, "blockysize": 512, "BIGTIFF": "IF_SAFER"}
-        with rasterio.open(out_path, "w", **prof) as out:
+        tmp = Path(out_path).with_name(Path(out_path).name + ".part.tif")
+        with rasterio.open(tmp, "w", **prof) as out:
             for r0 in range(0, int(win.height), strip_rows):
                 h = min(strip_rows, int(win.height) - r0)
                 out.write(src.read(1, window=Window(win.col_off, win.row_off + r0, win.width, h)), 1,
@@ -874,8 +888,17 @@ def path_dsm(dsm_path, out_path, bounds=None, strip_rows=2048) -> dict:
                                    "no transform" + (", cut to the path's DEM extent" if bounds else "") + ")",
                             PRODUCER="avachain survey_producer.py")
         b = rasterio.windows.bounds(win, src.transform)
+    # Cloud Optimized GeoTIFF (Val, 2026-12-14): GDAL/QGIS read a window straight
+    # from S3, so a QC look costs a few range requests, not a 200-600 MB download.
+    # Same values, same grid; the overviews are for viewing only.
+    from rasterio.shutil import copy as rio_copy
+    try:
+        rio_copy(tmp, out_path, driver="COG", COMPRESS="DEFLATE", PREDICTOR="YES", BLOCKSIZE=512,
+                 OVERVIEWS="AUTO", RESAMPLING="AVERAGE", BIGTIFF="IF_SAFER")
+    finally:
+        tmp.unlink(missing_ok=True)
     return {"shape": [prof["height"], prof["width"]], "bounds": [round(v, 3) for v in b],
-            "res_m": abs(prof["transform"].a)}
+            "res_m": abs(prof["transform"].a), "format": "COG"}
 
 
 def dsm_key(cfg, date: dt.date, site: str, flights=()) -> str:
@@ -891,11 +914,20 @@ def dsm_key(cfg, date: dt.date, site: str, flights=()) -> str:
     return f"{prefix}/{site}/{date.strftime('%y%m%d')}_{site}_{kind}_odm_dsm.tiff"
 
 
-def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False) -> dict:
+class DsmExists(RuntimeError):
+    """The S3 key holds a different DSM; uploads overwrite silently, so refuse."""
+
+
+def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False, overwrite=False) -> dict:
     """Upload the group's DSM to every path's S3 folder. @returns {path: record}
 
     One path in the group: the DSM whole. Several: each cut to its path's DEM
     extent. Staged under deliveries/<group>/dsm_upload/ and deleted once uploaded.
+
+    S3 replaces an existing key without a word (Val, 2026-12-14), so each key is
+    checked first: the same sha256 is not sent again (no second upload), a
+    different DSM there raises DsmExists unless overwrite. The dry run runs that
+    check and ``aws s3 cp --dryrun``, which shows the exact source and target.
     """
     import rasterio
     from config import ProjectConfig
@@ -917,34 +949,52 @@ def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False) -
         digest = sha256(out)
         r = {"s3": uri, "sha256": digest, "bytes": out.stat().st_size, "from_dsm": str(dsm),
              "cut_to_dem": bounds is not None, **info}
-        if dry_run:
-            print(f"{name}: dry run: would upload {out} ({r['bytes'] / 1e6:.0f} MB) to {uri}")
-        else:
-            try:
-                _aws(cfg, "s3", "cp", str(out), uri, "--only-show-errors", "--content-type", "image/tiff",
-                     "--metadata", f"sha256={digest},source={Path(dsm).name},producer=avachain-survey_producer")
-            finally:
-                out.unlink()                     # a failed upload leaves no 200-600 MB copy behind
-            r["uploaded"] = _iso(dt.datetime.now(dt.timezone.utc))
-            print(f"{name}: DSM uploaded to {uri}", flush=True)
+        cp = ["s3", "cp", str(out), uri, "--only-show-errors", "--content-type", "image/tiff",
+              "--metadata", f"sha256={digest},source={Path(dsm).name},producer=avachain-survey_producer"]
+        try:
+            head = s3_head(cfg, key)
+            there = ((head or {}).get("Metadata") or {}).get("sha256")
+            if head is not None and there == digest:
+                r["already_there"] = True
+                print(f"{name}: {uri} already holds this DSM (sha256 matches): not sent again", flush=True)
+            elif head is not None and not overwrite:
+                raise DsmExists(f"{uri} already exists with other content (sha256 {there or 'not recorded'}, "
+                                f"{head.get('ContentLength')} bytes, {head.get('LastModified')}); "
+                                "pass --overwrite to replace it")
+            elif dry_run:
+                print(f"{name}: dry run ({r['bytes'] / 1e6:.0f} MB"
+                      f"{', REPLACES the existing object' if head is not None else ', new key'}):", flush=True)
+                print(_aws(cfg, *cp[:4], "--dryrun", *cp[5:]).strip() or f"  {out} -> {uri}", flush=True)
+            else:
+                _aws(cfg, *cp)
+                r["uploaded"] = _iso(dt.datetime.now(dt.timezone.utc))
+                if head is not None:
+                    r["replaced"] = {"sha256": there, "bytes": head.get("ContentLength"),
+                                     "last_modified": head.get("LastModified"),
+                                     "version_id": head.get("VersionId")}
+                print(f"{name}: DSM uploaded to {uri}", flush=True)
+        finally:
+            out.unlink()                         # no 200-600 MB copy is left behind
         rec[name] = r
     return rec
 
 
-def upload_after_delivery(cfg, date: dt.date, group: str, dsm, flights=()) -> Optional[dict]:
+def upload_after_delivery(cfg, date: dt.date, group: str, dsm, flights=(), overwrite=False) -> Optional[dict]:
     """deliver's last step: upload, record it in the group state, alert on failure.
     Never raises: the survey is already delivered."""
     if not cfg["s3"].get("dsm_prefix"):
         return None
     gid = f"{date.strftime('%y%m%d')}_{group}"
     try:
-        rec = {"ok": True, "paths": upload_dsm(cfg, date, group, dsm, flights)}
+        rec = {"ok": True, "paths": upload_dsm(cfg, date, group, dsm, flights, overwrite=overwrite)}
     except Exception as e:
         rec = {"ok": False, "error": f"{type(e).__name__}: {e}"[:2000]}
         print(f"DSM upload FAILED: {rec['error']}", flush=True)
         _alert(cfg, cfg["slopes"][group_slopes(cfg, group)[0]]["site"], f"{gid} DSM upload to S3 FAILED",
                f"The survey was delivered; only the DSM upload failed.\n{rec['error']}\n\n"
-               f"Retry: survey_producer.py --config {cfg['_path']} upload-dsm --date {date} --group {group}")
+               f"Retry: survey_producer.py --config {cfg['_path']} upload-dsm --date {date} --group {group}"
+               + (" --overwrite (check first that the S3 copy should be replaced)"
+                  if isinstance(e, DsmExists) else ""))
     g = read_group(cfg, gid)
     if g is not None:
         g["dsm_upload"] = rec
@@ -1567,7 +1617,8 @@ def resolve(cfg, gid, skip=None, delivered=False) -> int:
 
 # --------- CLI ---------
 
-def upload_dsm_cmd(cfg, date: dt.date, group: str, dsm: Optional[Path], dry_run=False) -> int:
+def upload_dsm_cmd(cfg, date: dt.date, group: str, dsm: Optional[Path], dry_run=False,
+                   overwrite=False) -> int:
     """upload-dsm: a delivered group only; the DSM defaults to its delivery's source copy."""
     if not cfg["s3"].get("dsm_prefix"):
         print("[s3] dsm_prefix is not set")
@@ -1584,9 +1635,13 @@ def upload_dsm_cmd(cfg, date: dt.date, group: str, dsm: Optional[Path], dry_run=
             return 2
         dsm = tifs[0]
     if dry_run:
-        upload_dsm(cfg, date, group, dsm, g.get("flights", ()), dry_run=True)
+        try:
+            upload_dsm(cfg, date, group, dsm, g.get("flights", ()), dry_run=True, overwrite=overwrite)
+        except DsmExists as e:
+            print(f"dry run: {e}")
+            return 1
         return 0
-    rec = upload_after_delivery(cfg, date, group, dsm, g.get("flights", ()))
+    rec = upload_after_delivery(cfg, date, group, dsm, g.get("flights", ()), overwrite=overwrite)
     return 0 if rec and rec["ok"] else 1
 
 
@@ -1623,10 +1678,12 @@ def main(argv=None) -> int:
     u.add_argument("--group", required=True)
     u.add_argument("--dsm", type=Path, help="default: the DSM in the delivery's source/ copy")
     u.add_argument("--dry-run", action="store_true")
+    u.add_argument("--overwrite", action="store_true",
+                   help="replace a different DSM already at the S3 key (S3 overwrites silently)")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     if a.cmd == "upload-dsm":
-        return upload_dsm_cmd(cfg, a.date, a.group, a.dsm, a.dry_run)
+        return upload_dsm_cmd(cfg, a.date, a.group, a.dsm, a.dry_run, a.overwrite)
     if a.cmd == "poll":
         return poll(cfg)
     if a.cmd == "status":
