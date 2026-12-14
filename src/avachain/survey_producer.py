@@ -11,7 +11,7 @@ change: this module only delivers ``YYMMDD_<path>_snowHeight.tif`` and then
         --group profwidow --dsm <final shifted ODM DSM> --qa <qa.json> \\
         [--flights F ...] [--force-hold "reason"] [--dry-run]
     python src/avachain/survey_producer.py --config ... upload-dsm --date 2026-11-29 \\
-        --group profwidow [--dsm <final shifted ODM DSM>] [--dry-run] [--overwrite]
+        --group profwidow [--dsm <final shifted ODM DSM>] [--dry-run] [--overwrite] [--path SLOPE ...]
 
 poll (cron, every 10 min). Lists ``raw/`` and tracks each flight folder in
 ``<work_dir>/flights/<folder>/state.json``. There is no upload-done object (Ron,
@@ -918,7 +918,8 @@ class DsmExists(RuntimeError):
     """The S3 key holds a different DSM; uploads overwrite silently, so refuse."""
 
 
-def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False, overwrite=False) -> dict:
+def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False, overwrite=False,
+               paths=None) -> dict:
     """Upload the group's DSM to every path's S3 folder. @returns {path: record}
 
     One path in the group: the DSM whole. Several: each cut to its path's DEM
@@ -928,15 +929,25 @@ def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False, o
     checked first: the same sha256 is not sent again (no second upload), a
     different DSM there raises DsmExists unless overwrite. The dry run runs that
     check and ``aws s3 cp --dryrun``, which shows the exact source and target.
+
+    @param paths: only these of the group's paths (e.g. leave out a path whose
+        survey was held: 261212 Professor, 2026-12-14). The cut is still decided
+        by the whole group, so a path's file is the same either way.
     """
     import rasterio
     from config import ProjectConfig
 
     names = group_slopes(cfg, group)
+    if paths is not None:
+        unknown = set(paths) - set(names)
+        if unknown:
+            raise ValueError(f"not in flight group {group!r}: {sorted(unknown)} (it has {names})")
     stage = work_dir(cfg) / "deliveries" / f"{date.strftime('%y%m%d')}_{group}" / "dsm_upload"
     stage.mkdir(parents=True, exist_ok=True)
     rec = {}
     for name in names:
+        if paths is not None and name not in paths:
+            continue
         site = cfg["slopes"][name]["site"]
         bounds = None
         if len(names) > 1:
@@ -979,14 +990,17 @@ def upload_dsm(cfg, date: dt.date, group: str, dsm, flights=(), dry_run=False, o
     return rec
 
 
-def upload_after_delivery(cfg, date: dt.date, group: str, dsm, flights=(), overwrite=False) -> Optional[dict]:
+def upload_after_delivery(cfg, date: dt.date, group: str, dsm, flights=(), overwrite=False,
+                          paths=None) -> Optional[dict]:
     """deliver's last step: upload, record it in the group state, alert on failure.
     Never raises: the survey is already delivered."""
     if not cfg["s3"].get("dsm_prefix"):
         return None
     gid = f"{date.strftime('%y%m%d')}_{group}"
     try:
-        rec = {"ok": True, "paths": upload_dsm(cfg, date, group, dsm, flights, overwrite=overwrite)}
+        rec = {"ok": True, "paths": upload_dsm(cfg, date, group, dsm, flights, overwrite=overwrite, paths=paths)}
+        if paths is not None:
+            rec["only_paths"] = sorted(paths)
     except Exception as e:
         rec = {"ok": False, "error": f"{type(e).__name__}: {e}"[:2000]}
         print(f"DSM upload FAILED: {rec['error']}", flush=True)
@@ -1618,7 +1632,7 @@ def resolve(cfg, gid, skip=None, delivered=False) -> int:
 # --------- CLI ---------
 
 def upload_dsm_cmd(cfg, date: dt.date, group: str, dsm: Optional[Path], dry_run=False,
-                   overwrite=False) -> int:
+                   overwrite=False, paths=None) -> int:
     """upload-dsm: a delivered group only; the DSM defaults to its delivery's source copy."""
     if not cfg["s3"].get("dsm_prefix"):
         print("[s3] dsm_prefix is not set")
@@ -1636,12 +1650,17 @@ def upload_dsm_cmd(cfg, date: dt.date, group: str, dsm: Optional[Path], dry_run=
         dsm = tifs[0]
     if dry_run:
         try:
-            upload_dsm(cfg, date, group, dsm, g.get("flights", ()), dry_run=True, overwrite=overwrite)
+            upload_dsm(cfg, date, group, dsm, g.get("flights", ()), dry_run=True, overwrite=overwrite,
+                       paths=paths)
         except DsmExists as e:
             print(f"dry run: {e}")
             return 1
         return 0
-    rec = upload_after_delivery(cfg, date, group, dsm, g.get("flights", ()), overwrite=overwrite)
+    if paths is not None and set(paths) - set(group_slopes(cfg, group)):
+        print(f"--path {sorted(set(paths) - set(group_slopes(cfg, group)))} is not in {group!r}: "
+              f"{group_slopes(cfg, group)}")
+        return 2
+    rec = upload_after_delivery(cfg, date, group, dsm, g.get("flights", ()), overwrite=overwrite, paths=paths)
     return 0 if rec and rec["ok"] else 1
 
 
@@ -1680,10 +1699,12 @@ def main(argv=None) -> int:
     u.add_argument("--dry-run", action="store_true")
     u.add_argument("--overwrite", action="store_true",
                    help="replace a different DSM already at the S3 key (S3 overwrites silently)")
+    u.add_argument("--path", action="append", dest="paths", metavar="SLOPE",
+                   help="only this path of the group (repeatable), e.g. --path Widow; default: every path")
     a = ap.parse_args(argv)
     cfg = load_config(a.config)
     if a.cmd == "upload-dsm":
-        return upload_dsm_cmd(cfg, a.date, a.group, a.dsm, a.dry_run, a.overwrite)
+        return upload_dsm_cmd(cfg, a.date, a.group, a.dsm, a.dry_run, a.overwrite, a.paths)
     if a.cmd == "poll":
         return poll(cfg)
     if a.cmd == "status":

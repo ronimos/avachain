@@ -1188,3 +1188,26 @@ def test_a_head_error_other_than_404_is_not_read_as_absent(tmp_path, monkeypatch
     monkeypatch.setattr(sp, "_aws", denied)
     with pytest.raises(RuntimeError, match="403"):
         sp.s3_head(cfg, "avachain/dsm/x.tiff")
+
+
+def test_upload_only_the_named_path_with_the_same_cut(tmp_path, monkeypatch):
+    """--path Widow: Professor's (held) DSM stays off S3; Widow's file is the
+    one a whole-group upload would send (2026-12-14, 261212)."""
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    wdem = _raster(tmp_path / "wdem.tif", np.full((200, 60), 3600, "float32"), X0, Y0, 0.5)
+    t = cfg["slopes"]["Widow"]["toml"]
+    t.write_text(t.read_text().replace(f'dem = "{tmp_path / "dem.tif"}"', f'dem = "{wdem}"'))
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0                   # no dsm_prefix yet
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    whole = _FakeS3()
+    monkeypatch.setattr(sp, "_aws", whole)
+    full = sp.upload_dsm(cfg, D, "profwidow", dsm, ["261129_professor_sz_rtk"])
+    s3 = _FakeS3()
+    monkeypatch.setattr(sp, "_aws", s3)
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None, paths=["Widow"]) == 0
+    assert [a[3] for a in s3.cps()] == ["s3://b/avachain/dsm/widow/261129_widow_sz_odm_dsm.tiff"]
+    rec = sp.read_group(cfg, "261129_profwidow")["dsm_upload"]
+    assert set(rec["paths"]) == {"Widow"} and rec["only_paths"] == ["Widow"]
+    assert rec["paths"]["Widow"]["sha256"] == full["Widow"]["sha256"] and rec["paths"]["Widow"]["cut_to_dem"]
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None, paths=["Sisters"]) == 2
+    assert len(s3.cps()) == 1
