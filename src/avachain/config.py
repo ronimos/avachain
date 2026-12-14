@@ -92,6 +92,22 @@ def replay_as_of(explicit: "str | _dt.datetime | None" = None) -> Optional[_dt.d
     return _dt.datetime.fromisoformat(str(val))
 
 
+def default_cycle_date(as_of=None) -> str:
+    """The run's cycle date, YYYY-MM-DD: the replay clock if set, else today's
+    UTC date.
+
+    The run scripts resolve this once (`config.py --print-cycle-date`) and pass
+    it to every step. Each step resolving it on its own let a survey run that
+    crossed 00:00 UTC (17:00 MST) publish its release sets under one date and
+    look for them under the next: the 12-12 Professor survey run of 2026-12-13
+    published 2026-12-13/ at 16:51 MST and its runout looked in 2026-12-14/.
+    """
+    t = replay_as_of(as_of)
+    if t is None:
+        t = _dt.datetime.now(_dt.timezone.utc)
+    return t.date().isoformat()
+
+
 @dataclass
 class ProjectConfig:
     # --- Paths ---
@@ -598,10 +614,18 @@ if __name__ == "__main__":
     import shlex
 
     ap = argparse.ArgumentParser(description="Inspect a slope configuration.")
-    ap.add_argument("--toml", required=True, help="slope_config.toml")
+    ap.add_argument("--toml", help="slope_config.toml")
     ap.add_argument("--print-paths", action="store_true",
                     help="print AVA_*=<path> lines for `eval` in a shell script")
+    ap.add_argument("--print-cycle-date", action="store_true",
+                    help="print the cycle date (replay clock, else today UTC) once, "
+                         "for a run script to pass to every step")
     args = ap.parse_args()
+    if args.print_cycle_date:
+        print(default_cycle_date())
+        raise SystemExit(0)
+    if not args.toml:
+        ap.error("--toml is required")
     if args.print_paths:
         for k, v in shell_paths(ProjectConfig.from_toml(args.toml)).items():
             print(f"{k}={shlex.quote(str(Path(v).resolve() if isinstance(v, Path) else v))}")
