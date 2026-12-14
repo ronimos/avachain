@@ -433,7 +433,7 @@ def test_process_flight_command(tmp_path):
     assert "--no-structures" in sp.process_flight_cmd(cfg, g, inp, Path("/w"))
 
 
-def test_run_group_end_to_end_with_a_stand_in_process_flight(tmp_path, alerts):
+def test_run_group_end_to_end_with_a_stand_in_process_flight(tmp_path, alerts, monkeypatch):
     """build_inputs (symlinks, ground VRT, path polygons) -> process_flight -> deliver."""
     cfg, dsm, _ = _deliver_setup(tmp_path)
     uas = tmp_path / "uas"
@@ -463,6 +463,9 @@ sys.exit(5)
     cfg["paths"].update(uas_pipeline=str(uas), nodeodm_lock=str(tmp_path / "nodeodm.lock"))
     cfg["process"] = {"rtklib_bin": "/nonexistent"}
     cfg["_path"] = tmp_path / "producer.toml"
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    sent = []
+    monkeypatch.setattr(sp, "_aws", lambda c, *a, **k: sent.append(a) or "")
     for folder, ts in (("261129_professor_sz_rtk", "20261129133527"), ("261129_widow_sz_rtk", "20261129134826")):
         d = sp.flight_dir(cfg, folder)
         (d / "images").mkdir(parents=True)
@@ -484,6 +487,11 @@ sys.exit(5)
         assert set(body["flights"]) == {"261129_professor_sz_rtk", "261129_widow_sz_rtk"}
     assert sp.read_state(cfg, "261129_widow_sz_rtk")["delivered"]
     assert not alerts
+    # run_group's own write of the group state keeps deliver's DSM upload record
+    assert g["dsm_upload"]["ok"] and set(g["dsm_upload"]["paths"]) == {"Professor_PTC", "Widow"}
+    assert sorted(a[3] for a in sent if a[:2] == ("s3", "cp")) == [
+                                         "s3://b/avachain/dsm/professor/261129_professor_sz_odm_dsm.tiff",
+                                         "s3://b/avachain/dsm/widow/261129_widow_sz_odm_dsm.tiff"]
 
 
 def test_review_dates_process_but_never_deliver(tmp_path, alerts, monkeypatch):
@@ -995,3 +1003,188 @@ def test_run_group_hold_mail_carries_the_survey_check_report(tmp_path, monkeypat
     (subj, body), = bodies
     assert "survey check FAILED (Sisters)" in subj
     assert "does not match the weather" in body and '--force-check "reason"' in body
+
+
+# --------- DSM upload to S3, one folder per slope (Ron, 2026-12-11) ---------
+
+def test_path_dsm_relabels_6342_and_keeps_every_value(tmp_path):
+    _, dsm = _planes(tmp_path)
+    info = sp.path_dsm(dsm, tmp_path / "out.tif", strip_rows=33)
+    with rasterio.open(dsm) as a, rasterio.open(tmp_path / "out.tif") as b:
+        assert a.crs.to_epsg() == 32613 and b.crs.to_epsg() == 6342
+        assert b.transform == a.transform and b.nodata == a.nodata
+        assert np.array_equal(a.read(1), b.read(1))
+        assert "ellipsoidal" in b.tags()["VERTICAL_REFERENCE"]
+    assert info["shape"] == [160, 160]
+
+
+def test_path_dsm_refuses_a_foreign_crs_and_an_empty_cut(tmp_path):
+    _, dsm = _planes(tmp_path, dsm_crs="EPSG:4326")
+    with pytest.raises(ValueError, match="not a UTM zone 13N"):
+        sp.path_dsm(dsm, tmp_path / "o.tif")
+    _, dsm = _planes(tmp_path)
+    with pytest.raises(ValueError, match="does not cover"):
+        sp.path_dsm(dsm, tmp_path / "o.tif", bounds=(0, 0, 10, 10))
+
+
+def test_dsm_key_one_folder_per_site():
+    cfg = {"s3": {"dsm_prefix": "avachain/dsm/"}}
+    assert sp.dsm_key(cfg, D, "widow", ["261129_professor_sz_rtk", "261129_widow_full_rtk"]) == \
+        "avachain/dsm/widow/261129_widow_full_odm_dsm.tiff"
+    # a site without its own flight in the group (Widow from the Professor flight)
+    assert sp.dsm_key(cfg, D, "widow", ["261129_professor_sz_rtk"]) == \
+        "avachain/dsm/widow/261129_widow_sz_odm_dsm.tiff"
+
+
+def test_combined_group_is_cut_to_each_path_dem(tmp_path, monkeypatch):
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    # Widow's DEM: the western 30 m of the DSM only
+    wdem = _raster(tmp_path / "wdem.tif", np.full((200, 60), 3600, "float32"), X0, Y0, 0.5)
+    t = cfg["slopes"]["Widow"]["toml"]
+    t.write_text(t.read_text().replace(f'dem = "{tmp_path / "dem.tif"}"', f'dem = "{wdem}"'))
+    sent = []
+    monkeypatch.setattr(sp, "_aws", lambda c, *a, **k: sent.append(a) or "")
+    rec = sp.upload_dsm(cfg, D, "profwidow", dsm, ["261129_professor_sz_rtk"])
+    heads = [a for a in sent if a[:2] == ("s3api", "head-object")]
+    sent = [a for a in sent if a[:2] != ("s3api", "head-object")]
+    assert len(heads) == 2 and len(sent) == 2 and all(a[:2] == ("s3", "cp") for a in sent)
+    w, p = rec["Widow"], rec["Professor_PTC"]
+    assert w["cut_to_dem"] and w["bounds"][2] <= X0 + 30 + 0.5 and w["shape"][1] < p["shape"][1]
+    assert w["s3"] == "s3://b/avachain/dsm/widow/261129_widow_sz_odm_dsm.tiff"
+    assert f"sha256={w['sha256']}" in sent[[a[3] for a in sent].index(w["s3"])][-1]
+    assert not list((tmp_path / "work/deliveries/261129_profwidow/dsm_upload").iterdir())   # staged files gone
+
+
+def test_single_path_group_uploads_the_dsm_whole(tmp_path, monkeypatch):
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    cfg["slopes"]["Widow"]["group"] = "widow"
+    monkeypatch.setattr(sp, "_aws", lambda c, *a, **k: "")
+    rec = sp.upload_dsm(cfg, D, "widow", dsm, ["261129_widow_sz_rtk"])
+    assert not rec["Widow"]["cut_to_dem"] and rec["Widow"]["shape"] == [160, 160]
+
+
+def test_a_failed_upload_alerts_but_keeps_the_delivery(tmp_path, monkeypatch, alerts):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    cfg["_path"] = tmp_path / "producer.toml"
+
+    def boom(c, *a, **k):
+        raise RuntimeError("aws s3 cp failed (1): AccessDenied")
+    monkeypatch.setattr(sp, "_aws", boom)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0
+    assert (tmp_path / "Widow/surveys/261129_Widow_snowHeight.READY").exists()
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert g["status"] == "delivered" and not g["dsm_upload"]["ok"] and "AccessDenied" in g["dsm_upload"]["error"]
+    assert alerts == ["261129_profwidow DSM upload to S3 FAILED"]
+    assert not list((tmp_path / "work/deliveries/261129_profwidow/dsm_upload").iterdir())
+
+
+def test_no_dsm_prefix_uploads_nothing(tmp_path, monkeypatch):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    monkeypatch.setattr(sp, "_aws", lambda *a, **k: pytest.fail("uploaded without [s3] dsm_prefix"))
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0
+    assert "dsm_upload" not in sp.read_group(cfg, "261129_profwidow")
+
+
+def test_upload_dsm_cmd_only_for_a_delivered_group(tmp_path, monkeypatch):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    sent = []
+    monkeypatch.setattr(sp, "_aws", lambda c, *a, **k: sent.append(a) or "")
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None) == 2                # never delivered
+    sp.write_group(cfg, "261129_profwidow", {"id": "261129_profwidow", "status": "hold"})
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None) == 2
+    assert not sent
+    cfg2 = dict(cfg, s3={k: v for k, v in cfg["s3"].items() if k != "dsm_prefix"})
+    assert sp.deliver(cfg2, D, "profwidow", dsm, qa) == 0                   # delivered, no upload
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None) == 0                # DSM from source/
+    assert len([a for a in sent if a[:2] == ("s3", "cp")]) == 2
+    assert sp.read_group(cfg, "261129_profwidow")["dsm_upload"]["ok"]
+
+
+# --------- Val's S3 tips (2026-12-14): COG, no silent overwrite, real dry run ---------
+
+class _FakeS3:
+    """_aws stand-in: head-object answers from self.objects, cp stores the sha256 metadata."""
+    def __init__(self, objects=None):
+        self.objects, self.calls = dict(objects or {}), []
+
+    def __call__(self, cfg, *a, **k):
+        self.calls.append(a)
+        if a[:2] == ("s3api", "head-object"):
+            key = a[a.index("--key") + 1]
+            if key not in self.objects:
+                raise RuntimeError("aws s3api head-object … failed (254): An error occurred (404) "
+                                   "when calling the HeadObject operation: Not Found")
+            return json.dumps({"ContentLength": 7, "LastModified": "2026-12-01T21:49:11+00:00",
+                               "VersionId": "v1", "Metadata": self.objects[key]})
+        if a[:2] == ("s3", "cp") and "--dryrun" not in a:
+            meta = dict(kv.split("=", 1) for kv in a[a.index("--metadata") + 1].split(","))
+            self.objects[a[3].split("/", 3)[3]] = meta
+        return ""
+
+    def cps(self, dryrun=False):
+        return [a for a in self.calls if a[:2] == ("s3", "cp") and (("--dryrun" in a) == dryrun)]
+
+
+def test_uploaded_dsm_is_a_cog_with_every_value(tmp_path):
+    _, dsm = _planes(tmp_path)
+    info = sp.path_dsm(dsm, tmp_path / "out.tif", strip_rows=33)
+    assert info["format"] == "COG" and not list(tmp_path.glob("*.part.tif"))
+    with rasterio.open(dsm) as a, rasterio.open(tmp_path / "out.tif") as b:
+        assert b.tags(ns="IMAGE_STRUCTURE").get("LAYOUT") == "COG"
+        assert b.crs.to_epsg() == 6342 and b.transform == a.transform and b.nodata == a.nodata
+        assert np.array_equal(a.read(1), b.read(1))
+        assert "ellipsoidal" in b.tags()["VERTICAL_REFERENCE"]
+
+
+def test_the_same_dsm_is_not_sent_twice(tmp_path, monkeypatch):
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    s3 = _FakeS3()
+    monkeypatch.setattr(sp, "_aws", s3)
+    sp.upload_dsm(cfg, D, "profwidow", dsm, ["261129_professor_sz_rtk"])
+    assert len(s3.cps()) == 2
+    rec = sp.upload_dsm(cfg, D, "profwidow", dsm, ["261129_professor_sz_rtk"])
+    assert len(s3.cps()) == 2 and all(r["already_there"] and "uploaded" not in r for r in rec.values())
+
+
+def test_a_different_dsm_at_the_key_is_refused_unless_overwrite(tmp_path, monkeypatch, alerts):
+    cfg, dsm, qa = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    cfg["_path"] = tmp_path / "producer.toml"
+    s3 = _FakeS3({"avachain/dsm/widow/261129_widow_sz_odm_dsm.tiff": {"sha256": "0" * 64}})
+    monkeypatch.setattr(sp, "_aws", s3)
+    assert sp.deliver(cfg, D, "profwidow", dsm, qa) == 0             # the survey is still delivered
+    g = sp.read_group(cfg, "261129_profwidow")
+    assert not g["dsm_upload"]["ok"] and "already exists with other content" in g["dsm_upload"]["error"]
+    assert alerts == ["261129_profwidow DSM upload to S3 FAILED"]
+    assert not any("widow/" in a[3] for a in s3.cps())
+    assert not list((tmp_path / "work/deliveries/261129_profwidow/dsm_upload").iterdir())
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None, dry_run=True) == 1    # the dry run sees it too
+    assert sp.upload_dsm_cmd(cfg, D, "profwidow", None, overwrite=True) == 0
+    w = sp.read_group(cfg, "261129_profwidow")["dsm_upload"]["paths"]["Widow"]
+    assert w["replaced"]["sha256"] == "0" * 64 and w["replaced"]["version_id"] == "v1"
+
+
+def test_dry_run_checks_the_key_and_asks_aws_for_a_dryrun_only(tmp_path, monkeypatch):
+    cfg, dsm, _ = _deliver_setup(tmp_path)
+    cfg["s3"]["dsm_prefix"] = "avachain/dsm"
+    s3 = _FakeS3()
+    monkeypatch.setattr(sp, "_aws", s3)
+    rec = sp.upload_dsm(cfg, D, "profwidow", dsm, ["261129_professor_sz_rtk"], dry_run=True)
+    assert not s3.cps() and len(s3.cps(dryrun=True)) == 2 and not s3.objects
+    assert all("uploaded" not in r for r in rec.values())
+    assert not list((tmp_path / "work/deliveries/261129_profwidow/dsm_upload").iterdir())
+
+
+def test_a_head_error_other_than_404_is_not_read_as_absent(tmp_path, monkeypatch):
+    cfg = {"s3": {"bucket": "b", "region": "us-west-2"}}
+
+    def denied(c, *a, **k):
+        raise RuntimeError("aws s3api head-object … failed (254): An error occurred (403) Forbidden")
+    monkeypatch.setattr(sp, "_aws", denied)
+    with pytest.raises(RuntimeError, match="403"):
+        sp.s3_head(cfg, "avachain/dsm/x.tiff")
