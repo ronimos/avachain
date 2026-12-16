@@ -34,6 +34,17 @@ evidence for every item in the "Feature-CSV pipeline audit" section below).
   runout overreach above. Ron, 2026-12-01: work on it in the standalone (`~/avalanche-release-areas`) first;
   it reaches avachain only as a lock change or at the season's end.
 
+- [ ] **NEXT: Sisters runouts go unrealistically far** (Ron, 2026-12-15): "None of the Sisters path is close to
+  reaching the road", but the 2026-12-08 T_1 forecast puts all five paths on or across US-6 and publishes
+  P(reach US-6 | release) = 0.81 (51 of 75 scenarios). The forest layer is not the cause (0.809 with
+  forest.shp, 0.808 with Val's mask). Not only release depth either, as far as that set shows: the releases
+  are a median 0.56 m deep (0.36-0.90), against 1.38 m on Jan 18. **First suspect, not tested:** entrainment,
+  a median 0.68 m (up to 0.98) taken from scour_depth.tif uncapped (rule B), more than the release itself.
+  Also: τ₀ = 150 Pa is inherited from Little Professor. Start with that set, entrainment off / capped / as is,
+  then τ₀; ask Ron for observed Sisters runouts to score against. Widow is worth the same check (release
+  0.40 m, entrainment 1.10 m median on 2026-12-11 T_0). Figure and runs:
+  `/home/avachain/scratch/ron/canopy_test_1215/ensemble/`.
+
 - [ ] **Calibrate com1DFA Voellmy μ/ξ** against Jan 18 runout observation.  
   Current values are **uncalibrated defaults**: μ=0.155 (dry friction), ξ=1500 m/s² (turbulent friction). These are flow dynamics parameters independent of SNOWPACK — SNOWPACK provides release conditions (geometry, depth, density), but μ and ξ govern the flowing avalanche's interaction with the terrain surface (path roughness, confinement, entrainment). They cannot be derived from the snowpack state and must be calibrated empirically against observed runout.  
   **Calibration approach:** run com1DFA with the Jan 18 Meloche-derived release polygon (size_factor=1.00, P50 depth) across a μ/ξ grid, e.g. μ ∈ [0.10, 0.15, 0.20, 0.25, 0.30] × ξ ∈ [1000, 1500, 2000, 2500]. Score each combination against observed deposit extent (debris toe position, lateral spread). Select the (μ, ξ) pair that minimizes runout error. Typical D2 dry slab values on open terrain: μ ≈ 0.15–0.30, ξ ≈ 1000–2500 m/s².  
