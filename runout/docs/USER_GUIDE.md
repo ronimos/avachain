@@ -55,7 +55,7 @@ runout side does no conversion.
    machines.
 3. Place the static layers for each path under
    <avachain_root>/data/static/<slug>/ and check that the file names in
-   config/paths/<slug>.yaml match. Required: DEM, forest shapefile, road
+   config/paths/<slug>.yaml match. Required: DEM, forest shapefile or 0/1 raster, road
    line. Optional: reference points (a point layer with a ref_name
    field), entrainment polygon, start zone polygon.
 4. Run a dry run (section 4). It copies scenarios, validates CRS across
@@ -236,7 +236,7 @@ entrainment.mode, execution.* and output.*.
 A horizon shows FAILED (exit 1): the run log holds that horizon's
 traceback. Common causes: a scenario folder missing a required file
 (release.geojson, depth.asc, density.json, params.json with mu, xi,
-scour_depth_m and scenario_probability), the forest shapefile not
+scour_depth_m and scenario_probability), the forest layer not
 overlapping the DEM, an AvaFrame error. Fix and rerun that horizon alone
 with --horizon T_n --no-copy, or --no-copy --post-only if the
 simulations finished and only post-processing failed.

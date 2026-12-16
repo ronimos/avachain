@@ -29,7 +29,7 @@ avachain_root.
 | `terrain.dem_priority` | no | high-resolution DEM mosaicked onto `dem` where it has data |
 | `terrain.dem_feather_cells` | no | blend width in cells at the mosaic seam, default 5 |
 | `terrain.dem_vertical_correction_m` | no | constant shift added to `dem_priority` before mosaicking |
-| `canopy.forest` | yes | forest polygons used as the com1DFA resistance area |
+| `canopy.forest` | yes | forest used as the com1DFA resistance area: polygons (`.shp`, gaps inside a polygon are filled), or a 0/1 raster (`.tif`, gaps stay open; a canopy height raster is refused) |
 | `infrastructure.road` | yes | road centerline |
 | `infrastructure.reference_points` | no | point layer with a `ref_name` field; each scenario is tested against every point |
 | `release.start_zone` | no | start zone polygon for `generate-scenarios` |

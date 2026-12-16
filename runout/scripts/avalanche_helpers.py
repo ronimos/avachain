@@ -576,6 +576,63 @@ def geojson_to_shapefile(src_path, dst_path, attributes=None, fill_holes=False,
     return dst_path
 
 
+RASTER_SUFFIXES = ('.tif', '.tiff', '.asc')
+
+
+def forest_raster_to_resistance(src_path, dem_path, dst_path):
+    # Put a 0/1 forest mask on the DEM grid as com1DFA's resistance raster
+    # com1DFA reads Inputs/RES/*.tif as "resistance where > 0". Unlike the
+    # shapefile route there is no hole filling: com1DFA rejects polygons with
+    # interior rings, so geojson_to_shapefile turns canopy gaps into forest
+    # (Val's 2026-12-15 masks: +13 % Professor, +9 % Sisters, +25 % Widow).
+    # @param src_path: forest mask, 1 = forest, 0 = open (NoData = open)
+    # @param dem_path: DEM whose grid com1DFA runs on
+    # @param dst_path: .tif to write, in Inputs/RES/
+    # @returns: Path to written raster
+    # @raises ValueError: if the raster is not a 0/1 mask (a canopy HEIGHT
+    #                     raster would make every cell > 0 m forest), or has
+    #                     no forest on the DEM's valid cells
+    with rasterio.open(src_path) as src:
+        vals = np.unique(src.read(1, masked=True).compressed())
+    vals = vals[np.isfinite(vals)]
+    if not np.isin(vals, (0, 1)).all():
+        raise ValueError(
+            f"Forest raster {src_path} is not a 0/1 mask (values "
+            f"{vals.min():g} to {vals.max():g}). A canopy height raster has to "
+            "be turned into a mask first."
+        )
+    dst_path = resample_to_reference_grid(
+        src_path, dem_path, dst_path,
+        resampling_method='nearest', fill_value=0.0)
+    with rasterio.open(dem_path) as dem:
+        valid = dem.read_masks(1) > 0
+    with rasterio.open(dst_path, 'r+') as dst:
+        out = ((dst.read(1) == 1) & valid).astype('float32')
+        dst.write(out, 1)
+    if not out.any():
+        raise ValueError(
+            f"Forest raster {src_path} has no forest on the valid cells of "
+            f"{Path(dem_path).name}. Check that the two overlap."
+        )
+    logging.info(f"  forest resistance from raster: {int(out.sum())} cells")
+    return Path(dst_path)
+
+
+def read_forest_polygons(path):
+    # The forest layer as polygons, for the viewer, from either format
+    # @param path: forest shapefile/GeoJSON, or a 0/1 raster
+    # @returns: GeoDataFrame
+    if Path(path).suffix.lower() not in RASTER_SUFFIXES:
+        return gpd.read_file(path)
+    from shapely.geometry import shape as _shape
+    with rasterio.open(path) as src:
+        a = (src.read(1, masked=True).filled(0) > 0).astype('uint8')
+        geoms = [_shape(g) for g, _ in
+                 shapes(a, mask=a == 1, transform=src.transform)]
+        return gpd.GeoDataFrame({'forest': [1] * len(geoms)},
+                                geometry=geoms, crs=src.crs)
+
+
 def get_crs_of(path):
     # Get the CRS of any geospatial file (raster or vector)
     # @param path: Path to .tif/.asc/.shp/.geojson/.gpkg

@@ -390,11 +390,11 @@ def add_road_layer(m, road_path):
 def add_forest_layer(m, forest_path):
     # Forest resistance area (off by default)
     # @param m: folium Map
-    # @param forest_path: Path to forest shapefile
+    # @param forest_path: Path to forest shapefile or 0/1 raster
     # @returns: folium layer if added, else None
     if not Path(forest_path).exists():
         return None
-    forest_wgs = gpd.read_file(forest_path).to_crs('EPSG:4326')
+    forest_wgs = h.read_forest_polygons(forest_path).to_crs('EPSG:4326')
     layer = folium.GeoJson(
         forest_wgs.to_json(),
         name='Forest resistance',

@@ -202,17 +202,25 @@ def materialize_ava_dir(scenario, shared_paths, config, preserve_outputs=False):
     )
     
     # ---- Forest as resistance area ----
-    # Clip to the DEM valid-data footprint (com1DFA aborts on features
-    # outside the DEM). fill_holes: com1DFA rejects features with interior
-    # rings. Filling small canopy gaps treats them as forest, which errs
-    # toward stopping flow.
-    h.geojson_to_shapefile(
-        shared_paths['forest'],
-        inputs_dir / 'RES' / 'forest.shp',
-        clip_to_raster=inputs_dir / 'DEM.tif',
-        fill_holes=True,
-        explode_multipart=True
-    )
+    if Path(shared_paths['forest']).suffix.lower() in h.RASTER_SUFFIXES:
+        # 0/1 mask, put on the DEM grid; canopy gaps stay open
+        h.forest_raster_to_resistance(
+            shared_paths['forest'],
+            inputs_dir / 'DEM.tif',
+            inputs_dir / 'RES' / 'forest.tif'
+        )
+    else:
+        # Clip to the DEM valid-data footprint (com1DFA aborts on features
+        # outside the DEM). fill_holes: com1DFA rejects features with interior
+        # rings. Filling small canopy gaps treats them as forest, which errs
+        # toward stopping flow.
+        h.geojson_to_shapefile(
+            shared_paths['forest'],
+            inputs_dir / 'RES' / 'forest.shp',
+            clip_to_raster=inputs_dir / 'DEM.tif',
+            fill_holes=True,
+            explode_multipart=True
+        )
     
     # ---- Auto-detect entrainment (only if sim_type='ent') ----
     # Always save the flowpath even if not running entrainment, so the
