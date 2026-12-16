@@ -17,7 +17,7 @@ display:
   # and must not reach a live 2026-27 report).
   caveats:
     - "τ₀ = 150 Pa was fitted to a single avalanche (2026-01-18, refit 2026-12-01 with slope-normal depths on the observed release), on last season's DEM pair. It has not been tested on any other event, or on this season's ground DEM (2026-10-18, surveyed ground control), which sits a median 0.2 m above last season's runout DEM with slopes within 0.3°."
-    - "Under the forest the runout ground is USGS 3DEP lidar (2016), lifted into the drone survey's frame (since 2026-11-17; before that the flow ran over the tree canopy, about 10 m higher). The drone surface is used everywhere else."
+    - "Under the forest the runout ground is USGS 3DEP lidar (2016), lifted into the drone survey's frame (since 2026-11-17; before that the flow ran over the tree canopy, about 10 m higher). The drone surface is used everywhere else. The forest layer is Val's 1 m tree mask (2026-12-15), mapped without snow: trees that a deep snowpack would bury still count."
     - "Entrainment depth comes from the release side's scour_depth.tif, which covers only the snowpack model's domain. Below that domain the flow entrains nothing."
   # Keyed by cycle date (YYYY-MM-DD); shown before the general caveats.
   event_caveats:
@@ -41,7 +41,9 @@ terrain:
   dem_vertical_correction_m: 0.0
 
 canopy:
-  forest: /home/avachain/data/static/Professor_PTC/canopy/forest.shp
+  # Val's 1 m 0/1 tree mask, snow-free (2026-12-15; Ron: all three slopes). Was
+  # forest.shp, kept beside it. Canopy gaps stay open: a polygon layer gets them filled.
+  forest: /home/avachain/data/static/Professor_PTC/canopy/professor_canopy.tif
 
 infrastructure:
   road: /home/avachain/data/static/Professor_PTC/infrastructure/cdot_US6_LP_LittleProfessor.shp

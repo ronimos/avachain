@@ -9,7 +9,7 @@ display:
   caveats:
     - "τ₀ = 150 Pa is inherited from Little Professor, where it was fitted to a single avalanche (2026-01-18). It has not been tested at Widow."
     - "The release model's calibration (2026-11-17.1) was transferred from Little Professor, not fitted here."
-    - "Under the forest the ground surface is USGS 3DEP lidar (2016), lifted into the drone survey's frame; the drone surface (2026-10-18) is used everywhere else. The forest layer is drone canopy taller than 2 m."
+    - "Under the forest the ground surface is USGS 3DEP lidar (2016), lifted into the drone survey's frame; the drone surface (2026-10-18) is used everywhere else. The forest layer is Val's 1 m tree mask (2026-12-15), mapped without snow: trees that a deep snowpack would bury still count."
     - "Entrainment depth comes from the release side's scour_depth.tif, which covers only the path. Outside it the flow entrains nothing."
   event_caveats: {}
 
@@ -19,7 +19,9 @@ terrain:
   dem_vertical_correction_m: 0.0
 
 canopy:
-  forest: /home/avachain/data/static/Widow/canopy/forest.shp
+  # Val's 1 m 0/1 tree mask, snow-free (2026-12-15; Ron: all three slopes). Was
+  # forest.shp, kept beside it. Canopy gaps stay open: a polygon layer gets them filled.
+  forest: /home/avachain/data/static/Widow/canopy/widow_canopy.tif
 
 infrastructure:
   # Ron's Widow_Highway_6.kml (a 224 m line below the path).
