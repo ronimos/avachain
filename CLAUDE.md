@@ -404,6 +404,24 @@ The weather cache (`outputs/weather/<station>.parquet`) therefore stores
 consistent. It is built by `smet_writer.load_and_convert`; never hand-roll the
 CAIC conversions (the raw CSV is tenths of °F, tenths of mph, tenths of W/m²).
 
+## Station outages are filled, per channel, in the weather cache
+
+Ron, 2026-12-16 (`station_fill.py`, `[station_fill]` in the slope TOML, called
+by `aws_ingest.fetch_and_cache`). WRF gives TA/RH/VW/DW and shortwave; a SNOTEL
+gives snow height **changes**, never its level (LBAC2 is already Sisters' HS
+station; GZPC2 for Professor_PTC and Widow). Traps:
+
+- **Use WRF `ISWR_h`, not `ISWR`**: `ISWR` is projected on the file's 38° slope.
+- Professor_PTC and Widow share the CAABT cache, so their `[station_fill]` must
+  be identical (a test pins it).
+- `smet_append` never rewrites a row. So a row missing a required channel is
+  held out of the cache, never written as -999, and a gap of ≤ 3 h at the end
+  is treated as late data. At most 48 h per channel is filled, then T_stable
+  holds at the last usable hour.
+- The cache's `FILL` column names the filled channels. It is absent when
+  nothing is filled, and late observations replace filled hours. SMET rows
+  already appended keep the fill until the next survey rewrites them.
+
 ## Replay clock — `$AVACHAIN_AS_OF`
 
 `config.replay_as_of()` resolves a simulated UTC "now" from an explicit

@@ -45,6 +45,28 @@ evidence for every item in the "Feature-CSV pipeline audit" section below).
   0.40 m, entrainment 1.10 m median on 2026-12-11 T_0). Figure and runs:
   `/home/avachain/scratch/ron/canopy_test_1215/ensemble/`.
 
+- [ ] **Sisters release area: the start zone does not end where the slope eases** (Ron, 2026-12-16). These paths
+  stay steep well below the start zone (the Stauchwall is at > 32°), so the 29° Stauchwall cannot close a release
+  there. What changes at the bottom of the start zone is typically where the wind slab develops, and SNOWPACK may
+  have a hard time capturing that. Ron may have to draw the start zone boundaries by hand
+  (`static/Sisters/Seven_Sisters_start_zones.kml`). Not investigated yet. To check with it: the reinit on
+  wind-scour periods (next item), which rewrites the upper snowpack this depends on.
+- [ ] **Wind-scour periods are reinitialised on the run that first sees them** (found 2026-12-16, for Ron to
+  decide). `forcing_pipeline.classify_period` gives every period not yet in the events file a reinit, and a
+  detected crown also corrects the transport; the period is then listed, so a rerun does neither. Sisters
+  2026-12-12 to 12-15: label `wind_scour`, 3 499 of 5 095 clusters scoured, median 0.72 m. CLAUDE.md says
+  wind_scour means no reinit.
+- [x] **A station that loses one channel stalls SNOWPACK** (2026-12-16; fixed the same day by `station_fill.py`, `[station_fill]`). CAABT (A-Basin, the only `swin` source
+  for Sisters) went silent after 2026-12-15 22 UTC. CALVP kept reporting, so `last_observed_row` (timestamps
+  only) let T_stable run to 12-16 00 UTC over rows with ISWR = -999; all 5 095 clusters stopped at 22:00 with
+  `missing { sw_radiation }`. `smet_append` never rewrites appended rows, so they stay empty after the station
+  returns. Professor_PTC and Widow use CAABT as summit, so their forcing just ended and T_stable was held.
+- [ ] **Forecast shortwave is slope-projected: too low at Sisters, too high at Widow** (2026-12-16). `nwp_ingest` takes WRF `ISWR`,
+  which is for the WRF virtual slope; `ISWR_h` is the horizontal value the stations measure. Sisters' file is the
+  38° north slope: daytime bias -160 W/m² against CAABT (observed mean 258), `ISWR_h` +33. Professor_PTC's file:
+  +36 with `ISWR`, +26 with `ISWR_h`; Widow's (38° south slope): +192 and +29. `station_fill` already uses `ISWR_h`, spread by sun angle (MAE 91 W/m²,
+  against 145 linear). Changing `nwp_ingest` changes every forecast day, so it is a lock question for Ron.
+
 - [ ] **Calibrate com1DFA Voellmy μ/ξ** against Jan 18 runout observation.  
   Current values are **uncalibrated defaults**: μ=0.155 (dry friction), ξ=1500 m/s² (turbulent friction). These are flow dynamics parameters independent of SNOWPACK — SNOWPACK provides release conditions (geometry, depth, density), but μ and ξ govern the flowing avalanche's interaction with the terrain surface (path roughness, confinement, entrainment). They cannot be derived from the snowpack state and must be calibrated empirically against observed runout.  
   **Calibration approach:** run com1DFA with the Jan 18 Meloche-derived release polygon (size_factor=1.00, P50 depth) across a μ/ξ grid, e.g. μ ∈ [0.10, 0.15, 0.20, 0.25, 0.30] × ξ ∈ [1000, 1500, 2000, 2500]. Score each combination against observed deposit extent (debris toe position, lateral spread). Select the (μ, ξ) pair that minimizes runout error. Typical D2 dry slab values on open terrain: μ ≈ 0.15–0.30, ξ ≈ 1000–2500 m/s².  

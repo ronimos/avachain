@@ -198,6 +198,7 @@ def _load_weather_cache(cfg: ProjectConfig) -> pd.DataFrame:
             f"`aws_ingest.py --toml <slope_config.toml> --since <season_start>`")
     df = pd.read_parquet(p)
     t = pd.to_datetime(df.pop("timestamp"), utc=True).dt.tz_localize(None)
+    df = df.drop(columns="FILL", errors="ignore")       # station_fill.FILL_COL: provenance
     wx = df.set_index(pd.DatetimeIndex(t, name="time")).sort_index()
     wx = wx[~wx.index.duplicated(keep="last")]
     print(f"Weather (cache {p.name}): {wx.index[0]} → {wx.index[-1]}, {len(wx)} hours")

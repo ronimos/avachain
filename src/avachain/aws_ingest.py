@@ -181,9 +181,11 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
     @returns: number of cached rows added or replaced
     """
     import sql_util
+    import station_fill
     from config import replay_as_of
     from smet_writer import convert_caic_frame, station_config_from_cfg
 
+    fill_cfg = station_fill.settings(cfg)
     sid = cfg.summit_id
     if not sid:
         raise ValueError("the slope TOML has no summit station (role = \"summit\")")
@@ -201,6 +203,8 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
                 f"`aws_ingest.py --toml <slope_config.toml> --from-csv` or "
                 f"`--since YYYY-MM-DD`")
         since = last - pd.Timedelta(hours=OVERLAP_H)
+        if fill_cfg is not None:
+            since = station_fill.refetch_since(load_cache(sid, cdir), since)
     since = _utc(since)
     if since >= until:
         print(f"    [{sid}] cache already current ({last})")
@@ -213,11 +217,22 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
     start = since - pd.Timedelta(hours=CONTEXT_H)
     raw = sql_util.fetch_weather(stations, start.tz_localize(None),
                                  until.tz_localize(None), engine=engine)
-    if raw.empty:
+    if raw.empty and (fill_cfg is None or last is None):
         print(f"    [{sid}] no new rows in the database")
         return 0
+    if fill_cfg is not None:
+        # A station silent for the whole window brings no columns at all.
+        listed = {c for cols in stations.values() for c in cols}
+        for c in ("temp", "rh", "wspd", "wdir", "swin", "depth"):
+            if c in listed and c not in raw.columns:
+                raw[c] = float("nan")
+        if raw.empty:
+            raw = raw.reindex(pd.DatetimeIndex([start.tz_localize(None)
+                                                + pd.Timedelta(hours=1)], name="time"))
     new = convert_caic_frame(raw, tz_output="UTC",
                              station=station_config_from_cfg(cfg, role="summit"))
+    if fill_cfg is not None:
+        new, fill_info = _fill(cfg, fill_cfg, new, until, cdir, engine, dry_run)
     new = new.reset_index().rename(columns={"time": "timestamp"})
     new["timestamp"] = pd.to_datetime(new["timestamp"], utc=True)
     new = new.dropna(subset=["timestamp"])
@@ -232,13 +247,63 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
         return 0
 
     cached = load_cache(sid, cdir)
+    if fill_cfg is not None:
+        # Rows cached before they were known to be unusable (12-15 Sisters,
+        # ISWR missing) are in this window too: the fetched window replaces
+        # it whole, so a held-back hour does not survive in the cache. When
+        # a source could not be read, hours it filled earlier stay.
+        old = (cached["timestamp"] > since) & (cached["timestamp"] <= until)
+        if fill_info["problems"] and station_fill.FILL_COL in cached:
+            old &= cached[station_fill.FILL_COL].isna()
+        cached = cached[~old]
     # fetched rows win over cached ones of the same hour (the overlap)
     combined = pd.concat([cached, new], ignore_index=True) \
         .drop_duplicates(subset=["timestamp"], keep="last") \
         .sort_values("timestamp").reset_index(drop=True)
+    if station_fill.FILL_COL in combined and combined[station_fill.FILL_COL].isna().all():
+        combined = combined.drop(columns=station_fill.FILL_COL)
     _write_cache(sid, combined, cdir)
     print(f"    [{sid}] cached {len(new)} rows (total: {len(combined)})")
     return len(new)
+
+
+def _fill(cfg, fill_cfg: dict, new: pd.DataFrame, until: pd.Timestamp,
+          cdir: Path, engine, dry_run: bool) -> tuple:
+    """Fill a station outage in the fetched window (station_fill.fill_frame)."""
+    import nwp_ingest
+    import sql_util
+    import station_fill
+    from smet_writer import station_config_from_cfg, tenths_inch_to_cm
+
+    st = station_config_from_cfg(cfg, role="summit")
+
+    def wrf(a, b):
+        path = station_fill.wrf_path(cfg, fill_cfg)
+        if path is None:
+            raise FileNotFoundError("no WRF cell configured")
+        why = nwp_ingest.wait_for_wrf(path)
+        if why is not None:
+            raise RuntimeError(why)
+        return station_fill.wrf_hourly(path, a, b, st.latitude, st.longitude)
+
+    def snotel(a, b):
+        df = sql_util.get_weather_from_sql_db(
+            fill_cfg["hs_station"], a - pd.Timedelta(hours=station_fill.HS_SMOOTH_H + 1),
+            b, engine=engine)
+        if "depth" not in df.columns:
+            raise RuntimeError(f"no snow depth from {fill_cfg['hs_station']}")
+        hs = tenths_inch_to_cm(df["depth"].astype(float))
+        return hs[~hs.index.duplicated(keep="last")]
+
+    out, info = station_fill.fill_frame(
+        new, until.tz_localize(None), fill_cfg, station=st, wrf_loader=wrf,
+        hs_loader=snotel if fill_cfg.get("hs_station") else None)
+    text = station_fill.describe(fill_cfg, info)
+    if text:
+        print("    STATION FILL\n" + "\n".join("      " + l for l in text.splitlines()))
+    if not dry_run:
+        station_fill.alert_once(cfg, fill_cfg, info, cdir)
+    return out, info
 
 
 def _utc(t) -> pd.Timestamp:

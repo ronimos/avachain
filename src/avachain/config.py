@@ -145,6 +145,9 @@ class ProjectConfig:
     # Closest WRF grid cell; populated by install.py from the [wrf] TOML section.
     wrf_smet_file: Optional[Path] = None   # aspect-matched .smet file for this slope
     wrf_smet_dir:  Optional[Path] = None   # grid-cell directory (all aspect variants)
+    # [station_fill]: WRF weather and SNOTEL height changes during a station
+    # outage (station_fill.py). Empty = off.
+    station_fill: dict = field(default_factory=dict)
     release_geojson: Path = Path("data/boundaries/avalanche_release_area.geojson")
 
     # --- Scenario defaults ---
@@ -560,6 +563,7 @@ class ProjectConfig:
             wrf_smet_dir=wrf_smet.parent if wrf_smet else None,
             dir_overrides={k: paths[k] for k in OVERRIDABLE_DIRS if k in paths},
             calibration=dict(data.get("calibration", {})),
+            station_fill=dict(data.get("station_fill", {})),
         )
             
 

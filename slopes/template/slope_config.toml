@@ -122,6 +122,12 @@ shot_radius_m = 0.0
 # without a nearby AWS station.  install.py scans fcst_base_dir to find the
 # closest grid cell and best aspect match; it writes the result back here.
 # ---------------------------------------------------------------------------
+# Fill a station outage (src/avachain/station_fill.py): weather from WRF, snow
+# height changes from a SNOTEL. Leave the section out to switch it off.
+# [station_fill]
+# hs_station = "GZPC2"      # omit when the HS station is itself a SNOTEL
+# max_hours  = 48
+
 [wrf]
 fcst_base_dir = "/ssd/snowpack/fcst"
 # Season directory name inside fcst_base_dir (e.g. "2026").
