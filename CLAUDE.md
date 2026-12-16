@@ -412,11 +412,14 @@ gives snow height **changes**, never its level (LBAC2 is already Sisters' HS
 station; GZPC2 for Professor_PTC and Widow). Traps:
 
 - **Use WRF `ISWR_h`, not `ISWR`**: `ISWR` is projected on the file's 38° slope.
+  `nwp_ingest` does too since 2026-12-16 (Ron, a lock change: it moves every
+  forecast day; bias at Sisters was -220 W/m² by day).
 - Professor_PTC and Widow share the CAABT cache, so their `[station_fill]` must
   be identical (a test pins it).
 - `smet_append` never rewrites a row. So a row missing a required channel is
   held out of the cache, never written as -999, and a gap of ≤ 3 h at the end
-  is treated as late data. At most 48 h per channel is filled, then T_stable
+  is treated as late data. At most `max_hours` per channel is filled
+  (96 on the three slopes, Ron 2026-12-16; default 48), then T_stable
   holds at the last usable hour.
 - The cache's `FILL` column names the filled channels. It is absent when
   nothing is filled, and late observations replace filled hours. SMET rows

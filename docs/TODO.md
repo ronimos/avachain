@@ -56,16 +56,17 @@ evidence for every item in the "Feature-CSV pipeline audit" section below).
   detected crown also corrects the transport; the period is then listed, so a rerun does neither. Sisters
   2026-12-12 to 12-15: label `wind_scour`, 3 499 of 5 095 clusters scoured, median 0.72 m. CLAUDE.md says
   wind_scour means no reinit.
+  **Evaluate later in the 2026-27 season** (Ron, 2026-12-16).
 - [x] **A station that loses one channel stalls SNOWPACK** (2026-12-16; fixed the same day by `station_fill.py`, `[station_fill]`). CAABT (A-Basin, the only `swin` source
   for Sisters) went silent after 2026-12-15 22 UTC. CALVP kept reporting, so `last_observed_row` (timestamps
   only) let T_stable run to 12-16 00 UTC over rows with ISWR = -999; all 5 095 clusters stopped at 22:00 with
   `missing { sw_radiation }`. `smet_append` never rewrites appended rows, so they stay empty after the station
   returns. Professor_PTC and Widow use CAABT as summit, so their forcing just ended and T_stable was held.
-- [ ] **Forecast shortwave is slope-projected: too low at Sisters, too high at Widow** (2026-12-16). `nwp_ingest` takes WRF `ISWR`,
+- [x] **Forecast shortwave is slope-projected: too low at Sisters, too high at Widow** (2026-12-16; Ron approved `ISWR_h` in `nwp_ingest` the same day). `nwp_ingest` takes WRF `ISWR`,
   which is for the WRF virtual slope; `ISWR_h` is the horizontal value the stations measure. Sisters' file is the
   38° north slope: daytime bias -160 W/m² against CAABT (observed mean 258), `ISWR_h` +33. Professor_PTC's file:
   +36 with `ISWR`, +26 with `ISWR_h`; Widow's (38° south slope): +192 and +29. `station_fill` already uses `ISWR_h`, spread by sun angle (MAE 91 W/m²,
-  against 145 linear). Changing `nwp_ingest` changes every forecast day, so it is a lock question for Ron.
+  against 145 linear). It changes every forecast day, so it was a lock change. Still linear between the 6 h rows.
 
 - [ ] **Calibrate com1DFA Voellmy μ/ξ** against Jan 18 runout observation.  
   Current values are **uncalibrated defaults**: μ=0.155 (dry friction), ξ=1500 m/s² (turbulent friction). These are flow dynamics parameters independent of SNOWPACK — SNOWPACK provides release conditions (geometry, depth, density), but μ and ξ govern the flowing avalanche's interaction with the terrain surface (path roughness, confinement, entrainment). They cannot be derived from the snowpack state and must be calibrated empirically against observed runout.  

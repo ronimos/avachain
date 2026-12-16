@@ -512,3 +512,32 @@ class TestStableClock:
         assert r.returncode == 0, r.stdout + r.stderr
         assert r.stdout.strip().splitlines()[-1] == "2026-11-30T00:00 2026-12-02T00:00"
         assert "T_stable held there" in r.stdout
+
+
+class TestForecastShortwaveIsHorizontal:
+    """The forecast ISWR is the file's ISWR_h: ISWR is projected on its 38 deg slope."""
+
+    def _file(self, tmp_path, fields):
+        p = tmp_path / "w.smet"
+        vals = {"TA": -5.0, "RH": 80.0, "VW": 5.0, "DW": 270.0, "ISWR": 40.0,
+                "ISWR_h": 310.0, "ILWR": 220.0, "MS_Snow": 0.0}
+        row = " ".join(str(vals[f]) for f in fields)
+        p.write_text("SMET 1.1 ASCII\n[HEADER]\naltitude = 3200.0\nfields = timestamp "
+                     + " ".join(fields) + "\n[DATA]\n"
+                     + "".join(f"2026-12-16T{h}:00 {row}\n" for h in ("12", "18")))
+        return p
+
+    def test_takes_iswr_h_whatever_the_column_order(self, tmp_path, capsys):
+        for fields in (["TA", "RH", "VW", "DW", "ISWR", "ISWR_h", "ILWR", "MS_Snow"],
+                       ["ISWR_h", "TA", "RH", "VW", "DW", "ILWR", "MS_Snow", "ISWR"]):
+            df, _ = read_wrf_smet(self._file(tmp_path, fields), _ts("2026-12-16T12:00"),
+                                  _ts("2026-12-16T18:00"))
+            assert (df["ISWR"] == 310.0).all() and "ISWR_h" not in df
+            assert (df["ILWR"] == 220.0).all()
+        assert "WARNING" not in capsys.readouterr().out
+
+    def test_without_iswr_h_it_falls_back_and_says_so(self, tmp_path, capsys):
+        df, _ = read_wrf_smet(self._file(tmp_path, ["TA", "RH", "VW", "DW", "ISWR", "ILWR"]),
+                              _ts("2026-12-16T12:00"), _ts("2026-12-16T18:00"))
+        assert (df["ISWR"] == 40.0).all()
+        assert "WARNING: no ISWR_h" in capsys.readouterr().out

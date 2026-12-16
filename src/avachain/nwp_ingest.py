@@ -9,8 +9,13 @@ T+2 for the scenario ensemble.
 
 Data source: the closest WRF grid point is a SNOWPACK-output SMET file updated
 every 6 hours at /ssd/snowpack/fcst/<season>/<zone>/<grid_id>/<grid_id>2_res.smet.
-The fields we extract are: TA (°C), RH (%), VW (m/s), DW (°), ISWR (W/m²),
-ILWR (W/m²), MS_Snow (kg/m²/h).  All already in the file's stored units —
+The fields we extract are: TA (°C), RH (%), VW (m/s), DW (°), ISWR_h (W/m²),
+ILWR (W/m²), MS_Snow (kg/m²/h).  ISWR_h is written as the forecast's ISWR: it is
+the horizontal value, which is what a station measures and what the observed
+SMETs hold. The file's own ISWR is projected on its 38° virtual slope, and
+using it (until 2026-12-16) gave a daytime bias against CAABT of -220 W/m² at
+Sisters (north slope) and +178 at Widow (south slope); ISWR_h is within 10 at
+all three (2026-11-07..12-15, observed mean 274).  All already in the file's stored units —
 no multiplier/offset conversion needed because they match the cluster SMET
 convention exactly.
 
@@ -76,6 +81,8 @@ LAPSE_RATE_K_PER_M = -6.5e-3
 
 # WRF forcing columns we extract (stored units match cluster SMET convention)
 WRF_COLS = ["TA", "RH", "VW", "DW", "ISWR", "ILWR", "MS_Snow", "MS_Rain"]
+# Read as ISWR: the horizontal shortwave. The file's ISWR is slope-projected.
+WRF_ISWR_FIELD = "ISWR_h"
 
 # Forecast SMET layout: what SNOWPACK reads in precipitation-driven mode.
 # Forecast rows before T_stable, so the first step's PSUM accumulation has data.
@@ -289,8 +296,8 @@ def read_wrf_smet(wrf_smet_path: Path,
     """
     Read the WRF SMET file and return (DataFrame, wrf_altitude_m).
 
-    DataFrame columns: TA (°C), RH (%), VW (m/s), DW (°), ISWR (W/m²),
-    ILWR (W/m²), MS_Snow (kg/m²/h), indexed by UTC timestamp.
+    DataFrame columns: TA (°C), RH (%), VW (m/s), DW (°), ISWR (W/m²,
+    horizontal: the file's ISWR_h), ILWR (W/m²), MS_Snow (kg/m²/h), indexed by UTC timestamp.
     The data span [start_ts, end_ts] inclusive.
 
     Units are exactly as stored in the file — no multiplier/offset applied —
@@ -301,6 +308,11 @@ def read_wrf_smet(wrf_smet_path: Path,
     wrf_alt = header.get("altitude", float("nan"))
 
     wanted = {col: fields.index(col) for col in WRF_COLS if col in fields}
+    if WRF_ISWR_FIELD in fields:
+        wanted["ISWR"] = fields.index(WRF_ISWR_FIELD)
+    elif "ISWR" in wanted:
+        print(f"    WARNING: no {WRF_ISWR_FIELD} in {wrf_smet_path}; using the "
+              f"slope-projected ISWR")
     ts_idx = fields.index("timestamp") if "timestamp" in fields else 0
 
     rows = []
