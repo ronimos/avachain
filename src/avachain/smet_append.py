@@ -41,6 +41,7 @@ import pandas as pd
 
 from config import replay_as_of
 from nwp_ingest import NWP_FLAG, prune_nwp_rows
+from station_fill import MIN_GAP_H
 
 
 # Both are resolved from ProjectConfig in main() when --toml is given. The
@@ -55,6 +56,19 @@ WEATHER_CACHE_DIR = Path(__file__).parent.parent.parent / "outputs" / "weather"
 # the station). If a second station is used for redundancy / gap-fill, add it
 # here and handle merging in _load_met_for_period().
 PRIMARY_STATION = "CAABT"
+
+# Ron, 2026-12-25. Rows are written only up to the first gap in the station
+# record longer than station_fill.MIN_GAP_H missing hours (shorter ones are late
+# transmissions, never filled, and SNOWPACK interpolates over them). An append
+# never rewrites a row, so a row written after a longer gap would leave the
+# gap in the SMET for good, and SNOWPACK stops at it. The 12-15 A-Basin outage
+# outlasted the 96 h fill: the cache then had no rows 12-19T23..12-22T15, the
+# 12-22 append wrote 12-22T16 on, and when the observations for the gap arrived
+# on 12-23 they could no longer reach the SMETs. Every Professor_PTC and Widow
+# cluster stopped at 12-19T22 and the 12-24 nightlies FAILED. Stopping at the
+# gap holds T_stable there (nwp_ingest.stable_clock reads the SMETs), as during
+# the outage, and the next append continues once the cache has the gap.
+MAX_STEP = pd.Timedelta(hours=MIN_GAP_H + 1)
 
 
 # ---------------------------------------------------------------------------
@@ -236,6 +250,17 @@ def _load_met_for_period(since: pd.Timestamp,
 # Core append logic
 # ---------------------------------------------------------------------------
 
+def _before_gap(met: pd.DataFrame, last_ts: pd.Timestamp):
+    """The rows of `met` (after last_ts) up to the first step longer than
+    MAX_STEP, and that gap as (last row before it, first row after it), or None."""
+    t = pd.DatetimeIndex([last_ts]).append(met.index)
+    big = np.flatnonzero((t[1:] - t[:-1]) > MAX_STEP)
+    if not big.size:
+        return met, None
+    i = int(big[0])
+    return met.iloc[:i], (t[i], t[i + 1])
+
+
 def append_cluster_smet(smet_path: Path,
                         until: pd.Timestamp,
                         dry_run: bool = False,
@@ -243,7 +268,14 @@ def append_cluster_smet(smet_path: Path,
     """Append new met rows to one cluster's SMET file.
 
     Returns the number of rows appended (0 if already current or dry-run).
+    Stops before a gap in the station record longer than MIN_GAP_H hours.
     """
+    return _append_cluster(smet_path, until, dry_run, station_id)[0]
+
+
+def _append_cluster(smet_path: Path, until: pd.Timestamp, dry_run: bool = False,
+                    station_id: str | None = None) -> tuple[int, tuple | None]:
+    """append_cluster_smet, also returning the gap it stopped at (or None)."""
     # Drop the previous cycle's NWP forecast rows first. Otherwise the last row
     # is the forecast end (T_stable + 48 h), last_ts >= until short-circuits,
     # and nwp_ingest later cuts at the new T_stable, so the first 24 h of
@@ -252,34 +284,35 @@ def append_cluster_smet(smet_path: Path,
     if NWP_FLAG in smet_path.read_text():
         if dry_run:
             print(f"    {smet_path.name}: would drop NWP forecast rows, then append")
-            return 0
+            return 0, None
         prune_nwp_rows(smet_path)
 
     last_ts = _read_smet_last_timestamp(smet_path)
     if last_ts is None:
         print(f"    WARNING: could not read last timestamp from {smet_path.name}")
-        return 0
+        return 0, None
 
     if last_ts >= until:
-        return 0  # already current
+        return 0, None  # already current
 
     fields = _read_smet_fields(smet_path)
     if not fields:
         print(f"    WARNING: could not parse fields from {smet_path.name}")
-        return 0
+        return 0, None
 
     # Load met including the anchor row at last_ts so we can compute the
     # first ΔHS delta against the station value at that timestamp.
     met_full = _load_met_for_period(last_ts, until, station_id=station_id,
                                     include_anchor=True)
-    met = met_full[met_full.index > last_ts]
+    met, gap = _before_gap(met_full[met_full.index > last_ts], last_ts)
     if met.empty:
-        return 0
+        return 0, gap
 
     if dry_run:
         print(f"    {smet_path.name}: would append {len(met)} rows "
-              f"({last_ts} → {until})")
-        return 0
+              f"({last_ts} → {met.index[-1]})"
+              + (f", then a gap {gap[0]} → {gap[1]}" if gap else ""))
+        return 0, gap
 
     # Propagate cluster HS forward using station ΔHS (mirrors
     # spatial_model.gap_fill_station_only for the scalar case).
@@ -301,7 +334,7 @@ def append_cluster_smet(smet_path: Path,
     with open(smet_path, "a") as f:
         f.write("\n".join(lines) + "\n")
 
-    return len(lines)
+    return len(lines), gap
 
 
 def append_all(smet_dir: Path,
@@ -320,23 +353,30 @@ def append_all(smet_dir: Path,
     # Files are independent, so they append in parallel (dry runs stay
     # serial to keep their report in order). fork shares the station frame.
     _station_frame(station_id or PRIMARY_STATION)
-    work = partial(append_cluster_smet, until=until, dry_run=dry_run,
+    work = partial(_append_cluster, until=until, dry_run=dry_run,
                    station_id=station_id)
     if dry_run:
-        ns = [work(p) for p in smet_files]
+        res = [work(p) for p in smet_files]
     else:
         import multiprocessing as mp
         from concurrent.futures import ProcessPoolExecutor
         from config import SMET_WORKERS
         with ProcessPoolExecutor(max_workers=SMET_WORKERS,
                                  mp_context=mp.get_context('fork')) as pool:
-            ns = list(pool.map(work, smet_files, chunksize=32))
+            res = list(pool.map(work, smet_files, chunksize=32))
+    ns = [n for n, _ in res]
     counts = {p.stem: n for p, n in zip(smet_files, ns)}
     total = sum(ns)
     updated = sum(1 for n in ns if n)
 
     print(f"    SMET append: {updated}/{len(smet_files)} files updated, "
           f"{total} total rows written")
+    gaps = [g for _, g in res if g is not None]
+    if gaps:
+        a, b = min(g[0] for g in gaps), max(g[1] for g in gaps)
+        print(f"    WARNING: {len(gaps)} files stop before a gap in the station "
+              f"record ({a:%Y-%m-%d %H:%M} -> {b:%Y-%m-%d %H:%M} UTC); rows after "
+              f"it wait until the cache has the gap, and T_stable holds there")
     return counts
 
 

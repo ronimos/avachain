@@ -460,3 +460,61 @@ def test_missing_weather_cache_is_a_clear_error(tmp_path, monkeypatch):
     smet_p = _make_smet(tmp_path, ["2026-01-10T00:00\t268.15\t0.85\t3.0\t0.80"])
     with pytest.raises(FileNotFoundError, match="aws_ingest.py --toml .* --from-csv"):
         append_cluster_smet(smet_p, until=pd.Timestamp("2026-01-10T03:00", tz="UTC"))
+
+
+# ---------------------------------------------------------------------------
+# A gap in the station record (Ron, 2026-12-25: the 12-15 A-Basin outage
+# outlasted the 96 h fill; the 12-22 append wrote past the hole, and every
+# cluster stopped at 12-19T22 when the observations for it arrived later)
+# ---------------------------------------------------------------------------
+
+def _rows(smet_p: Path) -> list[str]:
+    lines = smet_p.read_text().splitlines()
+    return [l.split()[0] for l in lines[lines.index("[DATA]") + 1:] if l.strip()]
+
+
+class TestGapInStationRecord:
+    def _patch(self, monkeypatch, met):
+        TestAppendClusterSmetHs._patch_met(None, monkeypatch, met)
+
+    def test_stops_before_a_long_gap(self, tmp_path, monkeypatch):
+        ts = (pd.date_range("2026-12-19T20:00", "2026-12-19T22:00", freq="h", tz="UTC")
+              .append(pd.date_range("2026-12-22T16:00", "2026-12-22T18:00", freq="h", tz="UTC")))
+        self._patch(monkeypatch, _met_df(ts, [0.50] * len(ts)))
+        p = _make_smet(tmp_path, ["2026-12-19T20:00\t268.15\t0.85\t3.0\t1.20"])
+        n = append_cluster_smet(p, until=pd.Timestamp("2026-12-22T18:00", tz="UTC"))
+        assert n == 2
+        assert _rows(p)[-1] == "2026-12-19T22:00"
+
+    def test_continues_once_the_gap_is_in_the_cache(self, tmp_path, monkeypatch):
+        late = pd.date_range("2026-12-19T20:00", "2026-12-22T18:00", freq="h", tz="UTC")
+        hole = (late > pd.Timestamp("2026-12-19T22:00", tz="UTC")) & \
+               (late < pd.Timestamp("2026-12-22T16:00", tz="UTC"))
+        p = _make_smet(tmp_path, ["2026-12-19T20:00\t268.15\t0.85\t3.0\t1.20"])
+        until = pd.Timestamp("2026-12-22T18:00", tz="UTC")
+        self._patch(monkeypatch, _met_df(late[~hole], [0.50] * int((~hole).sum())))
+        append_cluster_smet(p, until=until)
+        self._patch(monkeypatch, _met_df(late, [0.50] * len(late)))   # late observations
+        append_cluster_smet(p, until=until)
+        got = pd.DatetimeIndex(_rows(p))
+        assert got.is_unique and (got.to_series().diff().dropna() == pd.Timedelta("1h")).all()
+        assert got[-1] == pd.Timestamp("2026-12-22T18:00")
+
+    def test_writes_across_a_short_gap(self, tmp_path, monkeypatch):
+        # 3 missing hours is a late transmission: station_fill never fills it,
+        # so it must not stop the record either.
+        ts = pd.DatetimeIndex(["2026-01-10T00:00", "2026-01-10T01:00", "2026-01-10T05:00",
+                               "2026-01-10T06:00"], tz="UTC")
+        self._patch(monkeypatch, _met_df(ts, [0.50] * 4))
+        p = _make_smet(tmp_path, ["2026-01-10T00:00\t268.15\t0.85\t3.0\t1.20"])
+        assert append_cluster_smet(p, until=pd.Timestamp("2026-01-10T06:00", tz="UTC")) == 3
+
+    def test_append_all_names_the_gap(self, tmp_path, monkeypatch, capsys):
+        ts = (pd.date_range("2026-12-19T21:00", "2026-12-19T22:00", freq="h", tz="UTC")
+              .append(pd.date_range("2026-12-22T16:00", periods=2, freq="h", tz="UTC")))
+        self._patch(monkeypatch, _met_df(ts, [0.50] * len(ts)))
+        monkeypatch.setattr(_sa_mod, "_station_frame", lambda sid: None)
+        _make_smet(tmp_path, ["2026-12-19T21:00\t268.15\t0.85\t3.0\t1.20"])
+        _sa_mod.append_all(tmp_path, until=pd.Timestamp("2026-12-22T17:00", tz="UTC"),
+                           dry_run=True)
+        assert "2026-12-19 22:00 -> 2026-12-22 16:00" in capsys.readouterr().out
