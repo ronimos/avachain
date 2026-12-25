@@ -424,6 +424,14 @@ station; GZPC2 for Professor_PTC and Widow). Traps:
 - The cache's `FILL` column names the filled channels. It is absent when
   nothing is filled, and late observations replace filled hours. SMET rows
   already appended keep the fill until the next survey rewrites them.
+- **An outage longer than `max_hours` leaves a hole in the cache**, and when
+  the station returns its rows sit after the hole. `smet_append` stops before
+  any gap > 3 missing hours (4b85fb0, 2026-12-25), so T_stable holds there
+  until late observations fill the cache. Before that, the 12-22 append wrote
+  past the 65 h A-Basin hole. The late data could then never reach the SMETs,
+  and every Professor_PTC/Widow cluster stopped at 12-19T22. Recovery: cut the
+  SMETs back to the restart time and rerun the daily
+  (`scratch/ron/smet_gap_1225/`).
 
 ## Replay clock — `$AVACHAIN_AS_OF`
 
