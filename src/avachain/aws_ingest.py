@@ -232,6 +232,7 @@ def fetch_and_cache(cfg, since: pd.Timestamp | None = None,
     new = convert_caic_frame(raw, tz_output="UTC",
                              station=station_config_from_cfg(cfg, role="summit"))
     if fill_cfg is not None:
+        new = station_fill.drop_bad(new, fill_cfg)
         new, fill_info = _fill(cfg, fill_cfg, new, until, cdir, engine, dry_run)
     new = new.reset_index().rename(columns={"time": "timestamp"})
     new["timestamp"] = pd.to_datetime(new["timestamp"], utc=True)

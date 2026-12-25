@@ -15,6 +15,7 @@ opts in with [station_fill] in its TOML; without it nothing here runs.
     wrf_zone    = "zone055"   # WRF cell; omit = the slope's own [wrf] cell
     wrf_grid_id = "077963"
     max_hours   = 48          # longest fill per channel (default)
+    bad_values  = ["HS 2026-12-17T18:00"]   # readings known bad (UTC hour)
 
 Two slopes that share a station cache (Professor_PTC and Widow: CAABT) must
 name the same cell and SNOTEL, or each would overwrite the other's fill.
@@ -46,6 +47,11 @@ Rules:
     because smet_append never rewrites an appended row.
   - At most max_hours per channel. Rows past that still missing a required
     channel are held back, so T_stable stays at the last usable hour.
+  - bad_values (Ron, 2026-12-25): station readings known to be wrong, as
+    "CHANNEL YYYY-MM-DDTHH:MM" (UTC). They are set missing on every fetch,
+    before the fill, so a refetch or a season re-ingest never brings them
+    back. First entry: CAABM HS 0.0 at 2026-12-17T18:00, its first reading
+    after the A-Basin outage, between 50.0 and 52.3 cm.
   - The FILL column names the filled channels of each row. It exists only in a
     cache that holds filled rows. Filled rows are fetched again every time
     (refetch_since), so observations the database receives late replace them.
@@ -73,6 +79,35 @@ def settings(cfg) -> dict | None:
     """[station_fill], or None when the slope does not use it."""
     s = getattr(cfg, "station_fill", None)
     return dict(s) if s else None
+
+
+def bad_values(s: dict) -> list[tuple[str, pd.Timestamp]]:
+    """[station_fill] bad_values as (channel, naive UTC hour). A malformed
+    entry raises, so a typo stops the ingest instead of marking nothing."""
+    out = []
+    for e in s.get("bad_values", ()):
+        try:
+            ch, t = e.split()
+            out.append((ch, pd.Timestamp(t)))
+        except ValueError as exc:
+            raise ValueError(f"[station_fill] bad_values entry {e!r}: "
+                             f"want 'CHANNEL YYYY-MM-DDTHH:MM' (UTC)") from exc
+        if out[-1][1].tzinfo is not None or out[-1][1] != out[-1][1].floor("h"):
+            raise ValueError(f"[station_fill] bad_values entry {e!r}: a whole UTC hour, no zone")
+    return out
+
+
+def drop_bad(new: pd.DataFrame, s: dict) -> pd.DataFrame:
+    """Set the bad_values readings missing in a converted window (tz-naive UTC
+    index, smet_writer.convert_caic_frame output)."""
+    new = new.copy()
+    for ch, t in bad_values(s):
+        if ch not in new.columns:
+            raise ValueError(f"[station_fill] bad_values: no channel {ch!r} "
+                             f"(have {', '.join(map(str, new.columns))})")
+        if t in new.index:
+            new.loc[t, ch] = np.nan
+    return new
 
 
 def wrf_path(cfg, s: dict) -> Path | None:

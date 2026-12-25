@@ -250,3 +250,42 @@ def test_live_slopes_sharing_a_station_share_the_fill():
     p, w = (tomllib.loads((root / s / "slope_config.toml").read_text())["station_fill"]
             for s in ("Professor_PTC", "Widow"))
     assert p == w and p["hs_station"] == "GZPC2"
+
+
+def test_bad_values_are_missing_on_every_fetch():
+    # Ron, 2026-12-25: CAABM HS 0.0 at 12-17T18, between 50.0 and 52.3 cm. A
+    # refetch (refetch_since) or a season re-ingest must not bring it back.
+    idx = pd.date_range("2026-12-17 16:00", periods=4, freq="h", name="time")
+    new = pd.DataFrame({"HS": [50.0, 50.0, 0.0, 52.3], "TA": [-9.0] * 4}, index=idx)
+    out = sf.drop_bad(new, {"bad_values": ["HS 2026-12-17T18:00"]})
+    assert np.isnan(out.loc["2026-12-17 18:00", "HS"])
+    assert out["HS"].notna().sum() == 3 and out["TA"].notna().all()
+    assert new.loc["2026-12-17 18:00", "HS"] == 0.0           # input untouched
+    assert sf.drop_bad(new, {}).equals(new)
+
+
+@pytest.mark.parametrize("entry", ["HS", "HS 2026-12-17T18:30", "XX 2026-12-17T18:00",
+                                   "HS 2026-12-17T18:00+00:00", "HS 17/12 18h"])
+def test_a_malformed_bad_value_stops_the_ingest(entry):
+    idx = pd.date_range("2026-12-17 16:00", periods=2, freq="h", name="time")
+    with pytest.raises(ValueError):
+        sf.drop_bad(pd.DataFrame({"HS": [1.0, 2.0]}, index=idx), {"bad_values": [entry]})
+
+
+def test_live_professor_and_widow_mark_the_12_17_height():
+    import tomllib
+    root = Path(__file__).resolve().parents[1] / "slopes"
+    for s in ("Professor_PTC", "Widow"):
+        f = tomllib.loads((root / s / "slope_config.toml").read_text())["station_fill"]
+        assert ("HS", pd.Timestamp("2026-12-17T18:00")) in sf.bad_values(f)
+
+
+def test_a_bad_value_stays_missing_in_the_cache_after_a_refetch(slope):
+    eng, _ = _db({})
+    bad = T0 - 5 * H
+    slope.station_fill = dict(slope.station_fill, bad_values=[f"HS {bad:%Y-%m-%dT%H:%M}"])
+    for until in ("2026-01-14 05:00", "2026-01-14 08:00"):     # the second refetches the hour
+        df = _fetch(slope, eng, until)
+        assert np.isnan(df.loc[bad, "HS"]) and df.loc[bad, ["TA", "RH", "ISWR"]].notna().all()
+        assert df.loc[bad - H:bad + H, "HS"].notna().sum() == 2
+        assert sf.FILL_COL not in df                   # one hour: not an outage, not filled

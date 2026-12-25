@@ -152,6 +152,7 @@ hs_station  = "GZPC2"
 wrf_zone    = "zone055"
 wrf_grid_id = "077963"
 max_hours   = 96   # Ron, 2026-12-16 (was 48): the 12-15 A-Basin outage
+bad_values  = ["HS 2026-12-17T18:00"]   # Ron, 2026-12-25: CAABM read 0.0 between 50.0 and 52.3 cm
 
 [wrf]
 fcst_base_dir = "/ssd/snowpack/fcst"
