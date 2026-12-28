@@ -690,6 +690,18 @@ failed daily run, and no report by 03:15 local (cron, `check-report`). A new fai
 and never let an alert change the exit status. In tests, `$AVACHAIN_SENDMAIL`
 points at a fake.
 
+## Public profile map
+
+`profile_map.py` rebuilds https://nwp.mtnweather.info/ron/snowpack_pro/live/ in
+the nightly and survey runs of every slope whose TOML has `[profile_map]
+out_dir` (Ron, 2026-12-28: the live profiles are **public**). It links the live
+`.pro` files one by one; never link an output folder (restart files, stores).
+Snow height and ski penetration come from SNOWPACK's per-cluster `.smet`, not
+the store: the store keeps 338 layers and drops the **top** snow of deeper
+profiles (12-28: 981 Widow clusters, all outside the start zone). A failed map
+prints a WARNING and never fails the run. An event's own hour in a `.pro` is
+already post-reinit; "before" is the step before it.
+
 ## Output layout
 
 `output_dir` is slope-namespaced: `outputs/<slope_name>/`. For Little

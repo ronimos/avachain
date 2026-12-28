@@ -222,6 +222,15 @@ flight_group = "profwidow"
 # Addresses go in the recipients file, NOT here: this repo is public.
 # Default file ~/.config/avachain/alerts.toml (email = [...]) of the user cron
 # runs as; override with recipients_file.
+[profile_map]
+# PUBLIC page (Ron, 2026-12-28): clickable cluster map of the live SNOWPACK
+# profiles, https://nwp.mtnweather.info/ron/snowpack_pro/live/ . Rebuilt by the
+# nightly and survey runs (profile_map.py). Remove out_dir and rerun install.py
+# to stop it.
+out_dir = "/home/www/html/ron/snowpack_pro/live"
+# Observed avalanches drawn on the map. Display only: not a validation target.
+observed = "/home/avachain/data/static/Professor_PTC/profile_map/observed.json"
+
 [alerts]
 email = []
 

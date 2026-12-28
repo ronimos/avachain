@@ -800,7 +800,7 @@ STEP_TIMES+=" analysis=$step4_elapsed"
 echo "    Done: $((step4_elapsed / 60))m $((step4_elapsed % 60))s"
 echo ""
 
-echo ">>> Step 5: Runout (com1DFA) on the published release set"
+{profile_map_block}echo ">>> Step 5: Runout (com1DFA) on the published release set"
 step5_start=$SECONDS
 RUNOUT_STATUS="skipped"
 if [[ $NO_SCENARIOS -eq 0 && $NO_RUNOUT -eq 0 ]]; then
@@ -1039,7 +1039,7 @@ step5_elapsed=$((SECONDS - step5_start))
 STEP_TIMES+=" analysis=$step5_elapsed"
 echo ""
 
-echo ">>> Step 6: Runout (com1DFA) on the published release set"
+{profile_map_block}echo ">>> Step 6: Runout (com1DFA) on the published release set"
 step6_start=$SECONDS
 RUNOUT_STATUS="skipped"
 if [[ $NO_SCENARIOS -eq 0 && $NO_RUNOUT -eq 0 ]]; then
@@ -1737,6 +1737,7 @@ def _render_run_daily(cfg: dict) -> str:
     slope_name = slope["name"]
     return _RUN_DAILY_TEMPLATE.format(
         analysis_block = _analysis_block(cfg, survey=False),
+        profile_map_block = _profile_map_block(cfg),
         nwp_lead_hours = int(cfg.get("nwp", {}).get("lead_hours", 48)),
         display_name  = slope.get("display_name", slope_name),
         slope_name    = slope_name,
@@ -1770,6 +1771,24 @@ def _analysis_block(cfg: dict, survey: bool) -> str:
             "fi")
 
 
+def _profile_map_block(cfg: dict) -> str:
+    """The public profile map step (profile_map.py), "" without [profile_map] out_dir.
+
+    Before the runout, so the map does not wait for the runout queue. In the
+    survey script too: a survey can change the cluster ids. It never fails or
+    holds the run. ">>> Step" stays out of its banner, because the alerts name
+    the last such line as the failed step.
+    """
+    if not cfg.get("profile_map", {}).get("out_dir"):
+        return ""
+    return ('echo ">>> Profile map (public page)"\n'
+            "map_start=$SECONDS\n"
+            "timeout 600 python $PROJECT_DIR/src/avachain/profile_map.py --toml $TOML \\\n"
+            '    || echo "WARNING: profile map not updated (exit $?); the run continues"\n'
+            'STEP_TIMES+=" profile_map=$((SECONDS - map_start))"\n'
+            'echo ""\n\n')
+
+
 def _render_run_operational(cfg: dict) -> str:
     paths       = cfg["paths"]
     slope       = cfg["slope"]
@@ -1780,6 +1799,7 @@ def _render_run_operational(cfg: dict) -> str:
     depth_pcts   = sc.get("depth_percentiles", [10, 50, 90])
     return _RUN_OPERATIONAL_TEMPLATE.format(
         analysis_block = _analysis_block(cfg, survey=True),
+        profile_map_block = _profile_map_block(cfg),
         nwp_lead_hours = int(cfg.get("nwp", {}).get("lead_hours", 48)),
         display_name  = slope.get("display_name", slope_name),
         slope_name    = slope_name,

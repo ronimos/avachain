@@ -186,6 +186,13 @@ flight_group = "sisters"
 structures_csv = "/home/avachain/data/static/Sisters/structures/structures.csv"
 structures_ref = "/home/avachain/data/static/Sisters/structures/structures_ref_dsm.tif"
 
+[profile_map]
+# PUBLIC page (Ron, 2026-12-28): clickable cluster map of the live SNOWPACK
+# profiles, https://nwp.mtnweather.info/ron/snowpack_pro/live/ . Rebuilt by the
+# nightly and survey runs (profile_map.py). Remove out_dir and rerun install.py
+# to stop it.
+out_dir = "/home/www/html/ron/snowpack_pro/live"
+
 [alerts]
 email = []
 
