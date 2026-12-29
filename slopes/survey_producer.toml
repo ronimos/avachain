@@ -128,3 +128,22 @@ radius_m = 0.25
 [gcp_check.sisters]
 csv      = "/home/avachain/data/static/Sisters/gcps/SistersGCPs_20261020.csv"
 radius_m = 0.25
+
+# Height tilt of a flight, from bare rock and treetops (survey_tilt.py; Ron, 2026-12-28).
+# After ODM each slope with enough rock is delivered corrected; one without is delivered as
+# measured and the record says why. Remove a slope's table to stop. rock_box: where dark in the orthophoto is rock, not
+# trees. ground_offset_m: Widow's 10-18 ground minus Professor's, median on their shared
+# ridge (E 424480-424600); their overlap runs -0.19 to +0.08 m. Widow has no tree_box: its
+# trees read -2 m on every flight (its snow-free surface came from other software).
+[survey_tilt.profwidow.slopes.Professor_PTC]
+rock_box   = [424460, 4389005, 424600, 4389225]
+tree_box   = [424530, 4389000, 424850, 4389170]   # not the forest below: warped, no plane fits it
+canopy     = "/home/avachain/data/static/Professor_PTC/canopy/professor_canopy.tif"
+canopy_min = 0.1
+
+[survey_tilt.profwidow.slopes.Widow]
+rock_box        = [424040, 4389005, 424460, 4389205]
+canopy          = "/home/avachain/data/static/Widow/terrain/261018_Widow_canopy-height_1m.tif"
+canopy_min      = 0.4
+rock_from       = ["Professor_PTC"]   # the shared ridge, where the two grounds overlap
+ground_offset_m = -0.11

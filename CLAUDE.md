@@ -646,6 +646,11 @@ it should read ~0 m, and mails a warning over 0.3 m; it never holds. 12-19 read
 +1.0 m on both slopes and 12-26 +0.6 m on Widow, so check it before calling a
 loss between two surveys scour. The offset is not uniform (0.66-1.20 m within
 100 m) and the Professor sites are all on the southwest edge.
+The **height correction** (`survey_tilt.py`, `[survey_tilt.<group>]`, Ron 2026-12-28)
+lowers a Professor/Widow survey by a fit through bare rock (and Professor treetops)
+before it is differenced, per slope, and only where it passes its own checks; the
+READY body's `survey_tilt` says what was done. Before calling a loss between two
+surveys scour, check that both or neither were corrected.
 The GCP finder runs after ODM in **record-only** mode (`[gcp_check.<group>]`):
 DSM minus surveyed height per target found, stored in the READY body, never
 an alert or a hold. Do not turn it into a check on 11/29's evidence: targets

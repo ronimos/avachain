@@ -776,7 +776,48 @@ def group_ortho(work: Path) -> Path:
     return Path(work) / "odm" / "odm_orthophoto" / "odm_orthophoto.tif"
 
 
-def run_rock_check(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict]) -> Optional[dict]:
+def run_survey_tilt(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict]) -> Optional[dict]:
+    """slope -> survey_tilt.py's record, with "dsm" the corrected copy deliver uses for a slope that
+    qualifies; None without [survey_tilt.<group>]. A slope that does not qualify, or a failure, is
+    delivered as measured: this never stops a delivery."""
+    if not cfg.get("survey_tilt", {}).get(g["group"]):
+        return None
+    import survey_tilt
+    try:
+        src = fs["dsm"] if fs else qa["final_dsm"]
+        res = survey_tilt.for_group(cfg, g["group"], src, group_ortho(work),
+                                    tuple((fs or {}).get("enu_m") or (0, 0))[:2])
+        print("Height correction from rock and trees:\n"
+              + survey_tilt.report({s: r for s, (r, _, _) in res.items()}), flush=True)
+        out = {}
+        for s, (rec, plane, bounds) in res.items():
+            out[s] = {**rec, "source_dsm": str(src), "plane": survey_tilt.plane_record(plane)}
+            if rec["correct"]:
+                dst = Path(work) / "survey_tilt" / f"{s}.tif"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                tmp = dst.with_name(f".{s}.part.tif")
+                survey_tilt.write_corrected(src, tmp, plane, bounds)
+                os.replace(tmp, dst)
+                out[s]["dsm"] = str(dst)
+        return out
+    except Exception as e:
+        print(f"Height correction failed, delivering as measured: {type(e).__name__}: {e}", flush=True)
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
+def tilt_text(tilt: Optional[dict]) -> str:
+    """One line per slope for a mail: what was done to its height."""
+    if not tilt:
+        return ""
+    if "error" in tilt:
+        return f"Height correction failed ({tilt['error']}): delivered as measured."
+    return "\n".join(f"{s}: " + (f"lowered by {r['correction_m']:.2f} m over the start zone ({r['model']})"
+                                 if r.get("dsm") else f"NOT corrected: {r.get('reason')}")
+                     for s, r in tilt.items())
+
+
+def run_rock_check(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict],
+                   tilt: Optional[dict] = None) -> Optional[dict]:
     """What the delivered DSM reads on exposed rock, or None without [rock_check.<group>].
     Over warn_m it mails a warning. A failure is recorded and never stops a delivery."""
     if not cfg.get("rock_check", {}).get(g["group"]):
@@ -792,8 +833,9 @@ def run_rock_check(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict]) -> Op
                    f"{g['id']}: snow height is off on bare rock ({', '.join(rec['warn'])})",
                    f"These sites show rock in this flight's orthophoto, so they should read about "
                    f"0 m. Over {rec['warn_m']} m means the survey's height is off there, and a change "
-                   f"from the previous survey may be that error and not snow. Information only: this "
-                   f"check neither holds nor corrects the survey.\n\n{text}")
+                   f"from the previous survey may be that error and not snow. The readings are "
+                   f"before any height correction; this check holds nothing.\n\n{text}"
+                   + (f"\n\nHeight correction (survey_tilt.py):\n{tilt_text(tilt)}" if tilt else ""))
         return rec
     except Exception as e:
         print(f"Bare-rock check failed: {type(e).__name__}: {e}", flush=True)
@@ -1049,12 +1091,14 @@ def upload_after_delivery(cfg, date: dt.date, group: str, dsm, flights=(), overw
 def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, flights=(),
             force_hold: Optional[str] = None, dry_run=False, force_check: Optional[str] = None,
             frame_shift: Optional[dict] = None, checkpoints: Optional[dict] = None,
-            rocks: Optional[dict] = None) -> int:
+            rocks: Optional[dict] = None, tilt: Optional[dict] = None) -> int:
     """Deliver one flight group's survey to every path in it. @returns exit code.
 
     @param checkpoints: the record from gcp_checkpoints, carried in the READY body
                         and the group record (information; never a gate).
     @param rocks: the record from run_rock_check, carried the same way.
+    @param tilt: the record from run_survey_tilt: a slope with a corrected copy of THIS dsm is
+                 differenced from the copy, any other from ``dsm``.
 
     @param frame_shift: the record from apply_frame_shift; ``dsm`` is then its
                         translated DSM. It replaces GCPs / the GNSS shift in the gate.
@@ -1092,6 +1136,10 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
     stage.mkdir(parents=True, exist_ok=True)
     flight_states = {f: read_state(cfg, f) for f in flights}
 
+    def slope_dsm(name) -> Path:
+        t = (tilt or {}).get(name)
+        return Path(t["dsm"]) if isinstance(t, dict) and t.get("dsm") and t.get("source_dsm") == str(dsm) else Path(dsm)
+
     plan, rc = [], 0
     for name in names:
         sc = ProjectConfig.from_toml(cfg["slopes"][name]["toml"])
@@ -1102,7 +1150,7 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
             continue
         staged = stage / f"{yymmdd}_{name}_snowHeight.tif"
         print(f"{name}: raw difference against {sc.dem_path.name} …", flush=True)
-        stats = raw_difference(dsm, sc.dem_path, staged)
+        stats = raw_difference(slope_dsm(name), sc.dem_path, staged)
         # Level and change-since-the-previous-survey checks, as the chain's Step 0
         # runs them; a FAIL here is never delivered (12-07 Widow, Ron 2026-12-08).
         try:
@@ -1147,12 +1195,13 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
             "flight_group": group, "path": name, "date": date.isoformat(),
             "flights": {f: {"s3": s3_uri(cfg, f), "gaps": (s or {}).get("gaps"),
                             "n_objects": (s or {}).get("n_objects")} for f, s in flight_states.items()},
-            "dsm": str(dsm), "dem": str(sc.dem_path), "qa_json": str(qa_path), "source_copy": src_copy,
+            "dsm": str(slope_dsm(name)), "dem": str(sc.dem_path), "qa_json": str(qa_path), "source_copy": src_copy,
             "qa": _qa_summary(qa), "uas_pipeline_commit": _uas_commit(cfg),
             "forced_on_hold": force_hold,
             "accepted_change": force_check if any("was accepted" in m for m in chk["messages"]) else None,
             "frame_shift": frame_shift, "gcp_checkpoints": checkpoints,
             "rock_check": rocks,
+            "survey_tilt": tilt if "error" in (tilt or {}) else (tilt or {}).get(name),
             "snow_height": stats, "survey_check": chk,
             "tif_sha256": sha256(staged),
         }
@@ -1190,6 +1239,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
             g["gcp_check"] = checkpoints
         if rocks is not None:
             g["rock_check"] = rocks
+        if tilt is not None:
+            g["survey_tilt"] = tilt
         write_group(cfg, gid, g)
         upload_after_delivery(cfg, date, group, dsm, flights)
     return 0
@@ -1449,9 +1500,12 @@ def run_group(cfg, gid) -> int:
             g["gcp_check"] = ck
             print(f"GCP checkpoints: {json.dumps({k: ck.get(k) for k in ('found', 'dz_m', 'median_dz_m', 'error')})}",
                   flush=True)
-        rocks = None
+        rocks = tilt = None
         if qa.exists() and pf in (0, 5):
-            rocks = run_rock_check(cfg, g, json.loads(qa.read_text()), work, fs)
+            tilt = run_survey_tilt(cfg, g, json.loads(qa.read_text()), work, fs)
+            if tilt is not None:
+                g["survey_tilt"] = tilt
+            rocks = run_rock_check(cfg, g, json.loads(qa.read_text()), work, fs, tilt)
             if rocks is not None:
                 g["rock_check"] = rocks
         if pf not in (0, 5) or not qa.exists():
@@ -1496,7 +1550,7 @@ def run_group(cfg, gid) -> int:
             rc = 5
         else:
             d = deliver(cfg, dt.date.fromisoformat(g["date"]), g["group"], Path(fs["dsm"]) if fs else None,
-                        qa, g["flights"], frame_shift=fs, checkpoints=ck, rocks=rocks)
+                        qa, g["flights"], frame_shift=fs, checkpoints=ck, rocks=rocks, tilt=tilt)
             if d == 0:
                 g["status"] = "delivered"
                 # deliver recorded the DSM upload in the group state; keep it
@@ -1731,6 +1785,8 @@ def main(argv=None) -> int:
                         "the chain's Step 0 honours. Frame and coverage FAILs are never delivered")
     d.add_argument("--frame-shifted", action="store_true",
                    help="deliver the frame-shifted DSM run-group recorded for this group ([rtk_base])")
+    d.add_argument("--no-tilt", action="store_true",
+                   help="deliver as measured, without the height correction run-group recorded ([survey_tilt])")
     d.add_argument("--dry-run", action="store_true")
     u = sub.add_parser("upload-dsm", help="upload a delivered group's DSM to its slopes' S3 folders")
     u.add_argument("--date", required=True, type=dt.date.fromisoformat)
@@ -1772,7 +1828,7 @@ def main(argv=None) -> int:
     ck = rec.get("gcp_check")
     return deliver(cfg, a.date, a.group, Path(fs["dsm"]) if fs else a.dsm, a.qa, a.flights, a.force_hold,
                    a.dry_run, a.force_check, frame_shift=fs, checkpoints=ck,
-                   rocks=rec.get("rock_check"))
+                   rocks=rec.get("rock_check"), tilt=None if a.no_tilt else rec.get("survey_tilt"))
 
 
 if __name__ == "__main__":
