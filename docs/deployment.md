@@ -141,6 +141,13 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
   −1.4 to +0.4 m on DSMs the structures confirm to ~0.1 m (small targets on
   boulders, smoothed in the snow DSM). The record shows over the coming flights
   whether each target's offset is stable enough to detect a change.
+- **Bare-rock check** (Ron, 2026-12-28; `rock_check.py`, `[rock_check.<group>]`).
+  On fixed sites where rock stays exposed, the rock is found in the flight's own
+  orthophoto and the delivered DSM is compared with the ground model there. It
+  should read about 0 m. Over `warn_m` (median over a slope's sites) it mails a
+  warning; the record goes in the READY body and group record. It never holds or
+  corrects a survey. By hand: `rock_check.py --config
+  slopes/survey_producer.toml --group 261226_profwidow`.
 - **Cleanup.** Photos and ODM intermediates are deleted 7 days after the chain
   marks every path's survey `DONE` (S3 keeps the photos; the DSM, orthophoto,
   QA and deliveries stay).

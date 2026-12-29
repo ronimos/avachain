@@ -98,6 +98,21 @@ from_date  = "2026-11-29"
 frame_epsg = 7912
 max_structure_diff_m = 0.5        # 11/29: 0.24 / 0.06 / 0.09 m
 
+# Snow height read on rock that shows in the flight's own orthophoto (Ron, 2026-12-28;
+# rock_check.py). 12-19 read 0.6-1.3 m there, 12-26 0.1-0.6 m, and the difference passed
+# for wind scour. Mails a warning when a slope's median over its sites is over warn_m;
+# never holds or corrects. Boxes are EPSG:6342 [E0, N0, E1, N1]; rock was visible in all
+# six 2026-11-29..12-26 flights on the Professor sites. They sit on its
+# southwest edge: the open slope has no exposed rock, so an offset there is not seen.
+[rock_check.profwidow]
+warn_m = 0.3
+[rock_check.profwidow.sites]
+prof_sw_low   = { slope = "Professor_PTC", box = [424550, 4389028, 424574, 4389062] }
+prof_sw_top   = { slope = "Professor_PTC", box = [424532, 4389078, 424556, 4389120] }
+prof_shoulder = { slope = "Professor_PTC", box = [424472, 4389024, 424508, 4389066] }
+widow_scree_w = { slope = "Widow", box = [424112, 4389045, 424132, 4389065] }
+widow_scree_e = { slope = "Widow", box = [424199, 4389080, 424213, 4389094] }
+
 # GCP targets measured on snow flights, RECORD ONLY (Ron, 2026-12-01; survey_producer.py
 # "GCP checkpoints"). The finder runs after ODM; each target it places is stored as
 # delivered DSM minus surveyed height (median within radius_m) in the READY body and
