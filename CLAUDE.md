@@ -490,6 +490,13 @@ So the forcing before the 10-27 rebuild carried 21 false avalanche corrections,
 - Every period except 2026-01-14__2026-01-20 is `wind_scour` or
   `no_avalanche`, with no reinit.
 
+Since 2026-12-30 (Ron) a labelled period, scour or avalanche, cuts a cluster only down to
+the survey's HS less the station's gain since the event, never by the slab / 80 % guess;
+a cluster without a survey HS is left alone. Scour is dated to the end of the strongest
+wind, an avalanche to its report, and a CAIC report counts for one period only.
+Widow's `[processing] forest_hs_max_m` leaves out clusters outside the start zone that
+read forest as > 8 m of snow.
+
 Do not relabel from auto-detection or CAIC hits. Ron's word is the ground
 truth.
 

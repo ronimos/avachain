@@ -59,6 +59,9 @@ logs_dir              = "/home/avachain/logs/Widow"
 metrics_dir           = "/home/avachain/work/metrics/Widow"
 issued_dir            = "/home/avachain/archive/Widow/issued"
 
+[processing]
+forest_hs_max_m = 8.0   # forest below the start zone reads 8-12 m of snow in every survey (Ron, 2026-12-30)
+
 [surveys]
 markers = true
 

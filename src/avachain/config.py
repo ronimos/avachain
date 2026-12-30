@@ -232,6 +232,10 @@ class ProjectConfig:
     # clips, as before 1e71ebb. [processing] clean_survey_pixels in the TOML;
     # off only for ablations.
     clean_survey_pixels: bool = True
+    # A cluster outside the start zone whose survey mean is above this (m) is forest
+    # read as snow: its survey cells are left out and the station fills it. None = off.
+    # [processing] forest_hs_max_m (Widow; Ron, 2026-12-30).
+    forest_hs_max_m: Optional[float] = None
 
     # --- Season (season_start.py) ---
     # [snowpack] season_start / season_end. When set, only surveys dated
@@ -525,6 +529,8 @@ class ProjectConfig:
                             if "validation_dir" in paths else None),
             windninja_library_dir=Path(paths.get("windninja_library_dir", "windninja/library")),
             clean_survey_pixels=bool(processing.get("clean_survey_pixels", True)),
+            forest_hs_max_m=(float(processing["forest_hs_max_m"])
+                             if "forest_hs_max_m" in processing else None),
             season_start=(_dt.date.fromisoformat(str(snowpack["season_start"]))
                           if snowpack.get("season_start") else None),
             season_end=(_dt.date.fromisoformat(str(snowpack["season_end"]))

@@ -139,6 +139,24 @@ def predict_transport_wn(model, terrain_features: dict,
 # Step 1: Resample
 # =====================================================================
 
+def blank_forest(hs: np.ndarray, cmap: np.ndarray, start_zone: np.ndarray, max_m: float) -> tuple:
+    """Survey heights without the clusters that read forest as snow.
+
+    A cluster is blanked when its mean is over max_m and no cell of it lies in the start
+    zone. On Widow ~200 clusters below the start zone read 8-12 m in every survey.
+    @returns (hs copy, number of clusters blanked)
+    """
+    n = int(cmap.max()) + 1
+    v = np.isfinite(hs) & (cmap > 0)
+    count = np.bincount(cmap[v], minlength=n)
+    mean = np.bincount(cmap[v], hs[v], n) / np.maximum(count, 1)
+    bad = mean > max_m
+    bad[np.unique(cmap[start_zone & (cmap > 0)])] = False
+    out = hs.copy()
+    out[bad[np.maximum(cmap, 0)] & (cmap > 0)] = np.nan
+    return out, int(bad.sum())
+
+
 def step_resample(cfg: ProjectConfig):
     """Resample bare ground DEM and all surveys to 1m reference grid."""
     cfg.ensure_dirs()
@@ -165,6 +183,13 @@ def step_resample(cfg: ProjectConfig):
         hs = resample(str(path), str(ref_dem_path),
                       clip_min=cfg.min_valid_hs_m,
                       clip_max=cfg.max_valid_hs_m)
+        cmap_path = cfg.analysis_dir / "cluster_map.npy"
+        if cfg.forest_hs_max_m is not None and cmap_path.exists():
+            from snowpack_io import kml_to_mask
+            with rasterio.open(ref_dem_path) as src:
+                zone = kml_to_mask(cfg.start_zone_kml, src.shape, src.transform)
+            hs, n_forest = blank_forest(hs, np.load(cmap_path), zone, cfg.forest_hs_max_m)
+            print(f"    forest: {n_forest} clusters over {cfg.forest_hs_max_m:g} m left out")
         valid = np.sum(~np.isnan(hs))
         median = np.nanmedian(hs)
         print(f"    valid: {valid}, median: {median:.3f} m")
