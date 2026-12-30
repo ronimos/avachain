@@ -82,6 +82,8 @@ The crontab line `install.py` prints already starts with `umask 002;`.
 
 ### 2.0 Flights → snow height: the ODM survey producer
 
+Plain-language description (steps, timing, checks, alerts): [survey_producer.md](survey_producer.md).
+
 Since 2026-11-30 (Ron) the snow height is produced on this host by
 `src/avachain/survey_producer.py` with ODM, replacing SiteScan. Its settings
 are in `slopes/survey_producer.toml`; each path's own TOML names its S3 site and
