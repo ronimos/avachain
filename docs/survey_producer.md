@@ -74,9 +74,9 @@ Every survey is moved into the ground model's coordinate frame, right after ODM 
 | Professor and Widow | The calculated frame shift, the same for the whole surface | Nothing independent: there are no fixed structures. Bare rock is checked, but only triggers a warning |
 | Sisters | Fixed structures (shelter, exploders) matched to the snow-free surface | The result must agree with the calculated frame shift within 0.5 m, otherwise the survey is held |
 
-**This does not remove every height error.** Professor and Widow surveys still read up to about 1 m too high, and unevenly across the slope. On 2026-12-29, bare rock read +0.72 m on Professor and +1.06 m on Widow.
+**This does not remove every height error.** Before the correction below, Professor and Widow surveys read up to about 1 m too high, and unevenly across the slope. On 2026-12-29, bare rock read +0.72 m on Professor and +1.06 m on Widow.
 
-**Height correction from rock and trees (built, not live).** A second step fits one height or a tilted plane through rock that is bare in that flight's own orthophoto, plus treetops on Professor, and subtracts it. Every survey with enough visible rock is corrected. A poor fit is still used, but marked uncertain. It goes live together with a rebuild of the season on corrected surveys. Turned on alone, the first corrected survey would look like sudden snow loss.
+**Height correction from rock and trees (live since 2026-12-30).** A second step, for Professor and Widow, fits one height or a tilted plane through rock that is bare in that flight's own orthophoto, plus treetops on Professor, and subtracts it. Every survey with enough visible rock is corrected. A poor fit is still used, but marked uncertain. It went live together with a rebuild of both slopes on corrected surveys, because the first corrected survey would otherwise have looked like sudden snow loss.
 
 ## Quality checks
 
@@ -110,7 +110,7 @@ Two groups of checks can stop a survey. The others only warn or keep a record.
 - **Bare rock (Professor and Widow).** Rock that shows in the orthophoto should read about 0 m. More than 0.3 m sends a warning, and the survey is still delivered.
 - **Ground control targets.** Any target the software finds is compared with its surveyed height and recorded. Most are buried, and the readings scatter too much to act on.
 
-**Survey grade (built, not live).** Each survey will also get a grade from its start zone. The worst measure sets the grade.
+**Survey grade (live since 2026-12-30, report only).** Each survey also gets a grade from its start zone. The worst measure sets the grade.
 
 | Measure in the start zone | GOOD | REVIEW | REJECT |
 | --- | --- | --- | --- |
@@ -119,7 +119,7 @@ Two groups of checks can stop a survey. The others only warn or keep a record.
 | Height error on bare rock | Up to 0.2 m | Over 0.2 m | Over 0.5 m, after correction only |
 | Change against the station | Up to 0.5 m | Over 0.5 m | Never |
 
-The grade will be report only at first: a REJECT is mailed, but the survey is still used. The limits rest on about five known bad surveys, so expect to adjust them.
+A REVIEW or REJECT is mailed, but the survey is still used. The limits rest on about five known bad surveys, so expect to adjust them.
 
 ## Delivery and what happens next
 
@@ -183,7 +183,7 @@ To see where every flight stands, run `survey_producer.py --config slopes/survey
 
 - **A broken surface can still pass.** Professor 2026-12-29 aligned all 175 photos and passed the survey check, yet 13 to 16% of its start zone read below ground. Smooth, flat-lit snow gives ODM little to match. The survey grade is meant to flag this.
 - **Professor and Widow have no independent position check.** If the base station moved, only the bare-rock warning and the survey check could notice.
-- **Height error looks like snow.** Until the correction is live, a change of less than about 1 m between two Professor or Widow surveys may not be real.
-- **Too little visible rock means no correction,** even once it is live. Widow 2026-12-07 is an example.
+- **Height error looks like snow.** The correction reduces the error but does not remove it, so a small change between two Professor or Widow surveys may not be real.
+- **Too little visible rock means no correction.** Widow 2026-12-07 is an example.
 - **A flight that never uploads raises no alert.** The producer does not know the flight schedule.
 - **The flying itself is outside the producer:** flight plan, base station setup, photo exposure and upload are up to the field crew.
