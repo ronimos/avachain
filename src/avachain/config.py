@@ -255,7 +255,7 @@ class ProjectConfig:
     # --- Avalanche / scour event detection ---
     frac_loss_threshold: float = 0.60   # start-zone loss fraction above which event is settlement/melt
     min_scour_depth_m: float = 0.05     # minimum ΔHS loss to count a cell as "losing" snow
-    caic_obs_window_days: int = 3       # ± days around period midpoint to search CAIC API
+    caic_obs_window_days: int = 3       # ± days added to the season's CAIC API query (a report counts for one period only)
     caic_spatial_buffer_m: float = 200.0  # buffer around KML polygon for CAIC obs matching
 
     # --- Clustering ---

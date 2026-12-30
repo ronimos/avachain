@@ -554,6 +554,57 @@ def avalanche_correction_path(cfg, pair_id: str, kind: str):
     return path
 
 
+# Drifting threshold at the summit station (m/s, hourly mean) and the share of
+# the storm's peak 6 h drift below which the storm is over.
+DRIFT_WIND_MS = 8.0
+STORM_END_FRAC = 0.10
+
+
+def wind_scour_time(wx: pd.DataFrame, t0: pd.Timestamp, t1: pd.Timestamp):
+    """End of the strongest wind storm between two surveys, or None.
+
+    The scour of an auto-detected wind_scour period was dated to the middle of
+    the period. On 2026-12-19 -> 12-26 that was 12-22T12, two days before the
+    storm that did it (12-24, 24 m/s), so snow that fell in between counted
+    as fallen on the scoured surface. Drift goes as (VW - DRIFT_WIND_MS)^3 per
+    hour, summed over 6 h blocks from t0 (SNOWPACK's profile grid, which a
+    restart must sit on). The storm is the peak block and those after it
+    above STORM_END_FRAC of the peak; the event is its end, at least one
+    block before the survey. None without wind above the threshold.
+    """
+    step = pd.Timedelta(hours=6)
+    vw = wx['VW'].loc[t0:t1]
+    vw = vw[vw.index < t1]
+    drift = ((vw - DRIFT_WIND_MS).clip(lower=0) ** 3).resample(
+        step, origin=t0).sum()
+    drift = drift[drift.index + 2 * step <= t1]
+    if drift.empty or not drift.max() > 0:
+        return None
+    k = int(np.argmax(drift.values))
+    while (k + 1 < len(drift)
+           and drift.iloc[k + 1] >= STORM_END_FRAC * drift.max()):
+        k += 1
+    return drift.index[k] + step
+
+
+def report_time(reports: list, t0: pd.Timestamp, t1: pd.Timestamp):
+    """When a CAIC-reported avalanche ran, on SNOWPACK's 6 h grid, or None.
+
+    The largest report's time (the earliest of equals), taken down to the grid
+    a restart must sit on, and kept at least one step inside the period.
+    Until 2026-12-29 a reported avalanche was dated mid-period: Widow's D1 of
+    12-16 was cut on 12-15.
+    """
+    from fetch_avalanche_obs import _size_score
+    step = pd.Timedelta(hours=6)
+    dated = [r for r in reports if r.get('date_parsed')]
+    if not dated or t1 - t0 < 2 * step:
+        return None
+    best = min(dated, key=lambda r: (-_size_score(r), r['date_parsed']))
+    t = pd.Timestamp(best['date_parsed']).floor(step)
+    return min(max(t, t0 + step), t1 - step)
+
+
 def classify_period(has_crown: bool, is_known: bool,
                     known_label: str | None = None, caic_hit: bool = False):
     """(label, avalanche_path, reinit_needed) for one survey period.
@@ -615,6 +666,12 @@ def step_avalanche(cfg: ProjectConfig):
     transport_meta = load_transport_meta(cfg)
     valid_dem = ~np.isnan(dem)
 
+    try:
+        wx = load_weather(cfg)           # dates wind-scour periods
+    except Exception as exc:
+        wx = None
+        print(f"  Weather not available ({exc}) — wind scour dated mid-period")
+
     # Start-zone mask for frac_loss
     start_zone_mask = kml_to_mask(cfg.start_zone_kml, dem.shape, transform)
 
@@ -630,9 +687,11 @@ def step_avalanche(cfg: ProjectConfig):
 
     # One-shot CAIC API fetch for the full season date range
     all_caic_obs = []
+    caic_by_period = {}
     try:
         from fetch_avalanche_obs import (
-            fetch_observations, extract_observation, filter_to_boundary
+            fetch_observations, extract_observation, filter_to_boundary,
+            map_to_survey_periods
         )
         all_dates = sorted(
             {m['date_a'] for m in transport_meta} |
@@ -652,7 +711,18 @@ def step_avalanche(cfg: ProjectConfig):
             all_caic_obs = filter_to_boundary(
                 all_caic_obs, str(cfg.boundary_kml),
                 buffer_m=cfg.caic_spatial_buffer_m)
+        # One report, one period: the flight-to-flight interval it falls in.
+        # Until 2026-12-29 each period took every report within
+        # +-caic_obs_window_days, so one D1 on Sisters (12-19) made three
+        # periods avalanches, and a Widow D1 of 12-16 landed on 12-19 -> 12-26.
+        caic_by_period = map_to_survey_periods(
+            all_caic_obs,
+            [_dt.strptime(d, '%Y-%m-%d').date() for d in all_dates],
+            cfg.flight_hour_utc)
         print(f"CAIC API: {len(all_caic_obs)} observations in study area")
+        for _pid, _obs in caic_by_period.items():
+            for _o in _obs:
+                print(f"  report {_o.get('id')} ({_o.get('date')}) -> {_pid}")
     except Exception as exc:
         print(f"  CAIC API unavailable ({exc}) — auto events labeled 'wind_scour'")
 
@@ -706,15 +776,7 @@ def step_avalanche(cfg: ProjectConfig):
             continue
 
         # --- Determine label: known label, else CAIC lookup ---
-        period_caic = []
-        if not is_known:
-            t_lo = _dt.strptime(d_a, '%Y-%m-%d') - _td(days=cfg.caic_obs_window_days)
-            t_hi = _dt.strptime(d_b, '%Y-%m-%d') + _td(days=cfg.caic_obs_window_days)
-            period_caic = [
-                o for o in all_caic_obs
-                if o.get('date_parsed') and
-                t_lo <= o['date_parsed'].replace(tzinfo=None) <= t_hi
-            ]
+        period_caic = [] if is_known else caic_by_period.get(pair_id, [])
         known_label = (next(ev for ev in known_events if ev.get('period') == pair_id)
                        .get('label') if is_known else None)
         label, avalanche_path, reinit_needed = classify_period(
@@ -742,6 +804,22 @@ def step_avalanche(cfg: ProjectConfig):
                    (_dt.strptime(d_b, '%Y-%m-%d') -
                     _dt.strptime(d_a, '%Y-%m-%d')) / 2)
             event_ts = mid.strftime('%Y-%m-%dT12:00:00Z')
+            hour = pd.Timedelta(hours=cfg.flight_hour_utc)
+            if period_caic:
+                told = report_time(period_caic, pd.Timestamp(d_a) + hour,
+                                   pd.Timestamp(d_b) + hour)
+                if told is not None:
+                    event_ts = told.strftime('%Y-%m-%dT%H:%M:%SZ')
+                print(f"    Avalanche dated {event_ts} "
+                      f"({'CAIC report' if told is not None else 'mid-period'})")
+            elif label == 'wind_scour':
+                storm = (wind_scour_time(wx, pd.Timestamp(d_a) + hour,
+                                         pd.Timestamp(d_b) + hour)
+                         if wx is not None else None)
+                if storm is not None:
+                    event_ts = storm.strftime('%Y-%m-%dT%H:%M:%SZ')
+                print(f"    Scour dated {event_ts} "
+                      f"({'end of the strongest wind' if storm is not None else 'mid-period, no wind record'})")
 
         event_date_str = (pd.Timestamp(event_ts).strftime('%Y%m%d')
                          if event_ts else d_b.replace('-', ''))

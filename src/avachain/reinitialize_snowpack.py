@@ -572,6 +572,26 @@ def is_clean_window(stn_dhs_m: float, max_dhs_m: float = 0.05) -> bool:
     return bool(np.isfinite(stn_dhs_m) and stn_dhs_m < max_dhs_m)
 
 
+def period_label(cfg, date_before: str, date_after: str):
+    """The avalanche step's label for a survey period, None if it has none."""
+    p = cfg.analysis_dir / "avalanche_events.json"
+    if not p.exists():
+        return None
+    return json.loads(p.read_text()).get(
+        f"{date_before}__{date_after}", {}).get("label")
+
+
+def survey_cut_target(survey_hs_m: float, stn_gain_m: float) -> float:
+    """HS (m, vertical) left at the event: the survey HS less the snow
+    the station gained between the event and the flight.
+
+    A station loss is settlement, not removed twice: it adds nothing back.
+    NaN (no station HS) counts as no gain.
+    """
+    gain = max(stn_gain_m, 0.0) if np.isfinite(stn_gain_m) else 0.0
+    return max(survey_hs_m - gain, 0.0)
+
+
 def run_reinit(cfg,
                date_before: str = '2026-01-14',
                date_after: str = '2026-01-20',
@@ -585,7 +605,8 @@ def run_reinit(cfg,
                smet_dir: Path = None,
                dry_run: bool = False,
                no_backup: bool = False,
-               clean_window_max_stn_dhs_m: float = 0.05) -> dict:
+               clean_window_max_stn_dhs_m: float = 0.05,
+               label: str = None) -> dict:
     """
     Post-avalanche SNOWPACK reinitialization.
 
@@ -609,6 +630,14 @@ def run_reinit(cfg,
         the date_after flight that qualifies as a "clean window".  When clean, cluster-mean
         HS from the post-event UAS survey is used as the scour target instead of
         the modeled slab thickness.  Default 0.05 m (5 cm).
+    label : 'wind_scour' or 'avalanche' (None = the avalanche step's label for
+        date_before__date_after).  Either way snow goes only down to what the
+        survey shows: the survey HS less the snow since the event
+        (survey_cut_target), clean window or not, and a cluster with no
+        survey HS is left alone.  The slab / 80 % fallback took a median
+        1.50 m off 4969 clusters on 2026-12-22 where the surveys showed a
+        median 0.22 m loss; on Widow 12-12 -> 12-19 it guessed 438 of the 981
+        clusters cut for one D1.  Only a period with no label still uses it.
 
     Returns
     -------
@@ -728,6 +757,9 @@ def run_reinit(cfg,
     hs_after_path = cfg.resampled_dir / f"hs_{date_after}.npy"
     post_survey_hs = {}   # cid -> cluster HS (cell median) on date_after
     clean_window = False
+    stn_new = float('nan')
+    label = label or period_label(cfg, date_before, date_after)
+    to_survey = label in ('wind_scour', 'avalanche')
 
     if hs_after_path.exists():
         # Reinit's own rule since it started: zeros out, no size minimum.
@@ -748,16 +780,20 @@ def run_reinit(cfg,
             stn_new = post_event_station_dhs(load_weather(cfg), event_ts,
                                              date_after, cfg.flight_hour_utc)
             clean_window = is_clean_window(stn_new, clean_window_max_stn_dhs_m)
-            print(f"  Post-event stn_dHS={stn_new:+.3f}m  "
-                  f"window={'clean' if clean_window else 'contaminated, using slab_thickness'}")
+            how = (f"{label}, using survey HS less the station gain" if to_survey
+                   else "clean" if clean_window
+                   else "contaminated, using slab_thickness")
+            print(f"  Post-event stn_dHS={stn_new:+.3f}m  window={how}")
         except Exception as exc:
-            print(f"  Weather CSV error ({exc}) — using slab_thickness")
+            print(f"  Weather CSV error ({exc}) — using "
+                  f"{'survey HS as is' if to_survey else 'slab_thickness'}")
 
         print(f"  Post-survey HS available: "
               f"{len(post_survey_hs)}/{len(release_cids)} clusters")
     else:
         print(f"  {hs_after_path.name} not found — "
-              f"scour from slab_thickness or HS×0.80")
+              + ("no cluster is cut" if to_survey
+                 else "scour from slab_thickness or HS×0.80"))
 
     # --- Scour .sno files ---
     print(f"\nEvent timestamp: {event_ts}")
@@ -768,6 +804,7 @@ def run_reinit(cfg,
     n_scoured = 0
     n_missing = 0
     n_skipped = 0
+    n_no_survey = 0       # labelled periods: no survey HS, left alone
     stats = []
 
     found = []
@@ -791,7 +828,13 @@ def run_reinit(cfg,
 
     for cid, sno_name, sno_path in found:
         sno_data = read_sno(str(sno_path))
-        survey_hs = post_survey_hs.get(cid) if clean_window else None
+        if to_survey:
+            if cid not in post_survey_hs:
+                n_no_survey += 1
+                continue
+            survey_hs = survey_cut_target(post_survey_hs[cid], stn_new)
+        else:
+            survey_hs = post_survey_hs.get(cid) if clean_window else None
         plan = scour_cluster(sno_data, event_ts, survey_hs,
                              slab_thickness.get(cid), cid=cid)
         if plan is None:
@@ -825,6 +868,8 @@ def run_reinit(cfg,
     print(f"  Scoured:  {n_scoured}")
     print(f"  Missing:  {n_missing} (.sno file not found)")
     print(f"  Skipped:  {n_skipped} (scour depth ≤ 1cm)")
+    if to_survey:
+        print(f"  Left alone: {n_no_survey} (no survey HS)")
 
     if stats:
         scour_depths = [s['scour_depth_m'] for s in stats]
