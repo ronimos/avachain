@@ -778,7 +778,7 @@ def group_ortho(work: Path) -> Path:
 
 def run_survey_tilt(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict]) -> Optional[dict]:
     """slope -> survey_tilt.py's record, with "dsm" the corrected copy deliver uses for a slope that
-    qualifies; None without [survey_tilt.<group>]. A slope that does not qualify, or a failure, is
+    has enough rock; None without [survey_tilt.<group>]. A slope without it, or a failure, is
     delivered as measured: this never stops a delivery."""
     if not cfg.get("survey_tilt", {}).get(g["group"]):
         return None
@@ -845,12 +845,12 @@ def run_rock_check(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict],
 # --------- Survey grade (survey_grade.py; report only) ---------
 
 def run_survey_grade(cfg, name: str, sc, staged: Path, date: dt.date, chk: dict, rocks: Optional[dict],
-                     dry_run: bool = False) -> dict:
+                     dry_run: bool = False, tilt: Optional[dict] = None) -> dict:
     """GOOD / REVIEW / REJECT for one slope's survey. Mails anything but GOOD. It never holds a
     survey, and a failure here never stops a delivery."""
     try:
         import survey_grade
-        rec = survey_grade.for_survey(sc, staged, rocks, chk.get("pair"), name)
+        rec = survey_grade.for_survey(sc, staged, rocks, chk.get("pair"), name, tilt)
         text = survey_grade.report(rec)
         print(f"{name}: {text}", flush=True)
         if rec["grade"] != "GOOD" and not dry_run:
@@ -1209,7 +1209,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
         src_copy = {"dsm": str(src_dir / Path(dsm).name), "dsm_sha256": sha256(src_dir / Path(dsm).name),
                     "qa_json": str(src_dir / Path(qa_path).name)}
 
-    grades = {name: run_survey_grade(cfg, name, sc, staged, date, chk, rocks, dry_run)
+    grades = {name: run_survey_grade(cfg, name, sc, staged, date, chk, rocks, dry_run,
+                                     tilt[name] if slope_dsm(name) != Path(dsm) else None)
               for name, sc, staged, _, chk in plan}
     for name, sc, staged, stats, chk in plan:
         final = sc.survey_dir / staged.name

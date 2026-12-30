@@ -127,3 +127,15 @@ def test_a_grading_failure_never_stops_a_delivery(tmp_path, alerts, monkeypatch)
     assert _run(*setup) == 0
     r = json.loads(sorted(tmp_path.rglob("*.READY"))[0].read_text())
     assert "ZeroDivisionError" in r["survey_grade"]["error"] and not [a for a in alerts if "quality" in a]
+
+
+def test_a_corrected_survey_is_graded_on_its_correction(monkeypatch):
+    monkeypatch.setattr(sg, "measure", lambda *a: OK)
+    cfg = type("C", (), {"start_zone_kml": None})
+    rocks = {"slopes": {"W": {"dz_m": 1.06}}}
+    t = {"dsm": "x", "model": "one height", "unseen_rock_m": {"one_height": 0.06, "tilt": 0.9, "none": 1.0}}
+    g = lambda **k: sg.for_survey(cfg, "s", rocks, None, "W", **k)
+    assert g()["grade"] == "REVIEW" and g(tilt={k: v for k, v in t.items() if k != "dsm"})["grade"] == "REVIEW"
+    assert g(tilt=t)["grade"] == "GOOD" and g(tilt=t)["measures"]["height"]["value"] == 0.06
+    r = g(tilt={**t, "uncertain": "trees east off"})
+    assert r["grade"] == "REVIEW" and "trees east off" in sg.report(r)

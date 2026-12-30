@@ -18,10 +18,10 @@ flight was tried first: it left Professor's trees 0.5 m off on 12-19 against 0.2
 error is not a plane over 800 m. Trees in the forest below the start zones are left out for the
 same reason: they sit 0.6-0.7 m off any plane, either way.
 
-A slope is corrected only when all of these hold, else it is left as it is and says why: it has
-MIN_OWN_TILES rock tiles of its own; the 90 % range (blocks resampled: neighbouring tiles are not
+Every slope with MIN_OWN_TILES rock tiles of its own is corrected (Ron, 2026-12-30); with fewer it
+is left as measured. A fit is marked `uncertain` unless all of these hold: the 90 % range (blocks resampled: neighbouring tiles are not
 independent) of its start-zone mean is within +-MAX_HALF_M, and of 95 % of its cells within
-+-MAX_CELL_HALF_M; and no part of its control sits more than MAX_MISFIT_M, and two standard
++-MAX_CELL_HALF_M; no part of its control sits more than MAX_MISFIT_M, and two standard
 errors, off the fit. Beyond the control the plane is held at its edge value (MARGIN_M), never
 extrapolated: down the path the correction is a guess.
 
@@ -295,6 +295,16 @@ def start_zone(kml, step=2.0):
     return t.c + (c + .5) * step, t.f - (r + .5) * step
 
 
+def always(rec, plane) -> dict:
+    """Ron, 2026-12-30: correct every survey. A fit outside the limits is still used, marked
+    `uncertain` with what it missed; only a slope with too little rock for a fit stays as measured.
+    Leaving one survey of a series as measured turns its whole error into false snow change, which
+    was up to ~1 m; the uncertainty of a refused fit was 0.2-0.4 m."""
+    if plane is None or rec["correct"]:
+        return rec
+    return {**rec, "correct": True, "uncertain": rec["reason"]}
+
+
 def for_group(cfg, group, dsm, ortho, shift):
     """slope -> (record, Plane or None, bounds of its ground raster); None without [survey_tilt.<group>]."""
     import rasterio
@@ -311,7 +321,8 @@ def for_group(cfg, group, dsm, ortho, shift):
         t = rock[use] - [0, 0, float(v.get("ground_offset_m", 0.0))]
         with rasterio.open(v["ground"]) as g:
             b = tuple(g.bounds)
-        out[s] = (*solve(t, trees.get(s, np.zeros((0, 3))), start_zone(pcs[s].start_zone_kml), int((own == s).sum())), b)
+        rec, plane = solve(t, trees.get(s, np.zeros((0, 3))), start_zone(pcs[s].start_zone_kml), int((own == s).sum()))
+        out[s] = (always(rec, plane), plane, b)
     return out
 
 
@@ -325,7 +336,8 @@ def report(res) -> str:
                     f"{r['range90_m'][1]:+.2f}; {r['over_zone_m'][0]:+.2f} to {r['over_zone_m'][1]:+.2f} across it), {r['model']}",
                     f"    miss on unseen rock: {u['none']:.2f} m uncorrected, {u['one_height']:.2f} one height, {u['tilt']:.2f} tilt",
                     "    left over: " + ", ".join(f"{k} {d:+.2f} +- {e:.2f}" for k, (d, e) in r["misfit_m"].items())]
-        out.append("    would be corrected" if r["correct"] else f"    NOT CORRECTED: {r['reason']}")
+        out.append(f"    NOT CORRECTED: {r['reason']}" if not r["correct"] else
+                   f"    corrected, UNCERTAIN: {r['uncertain']}" if r.get("uncertain") else "    corrected")
     return "\n".join(out)
 
 

@@ -151,8 +151,9 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
 - **Height correction** (Ron, 2026-12-28; `survey_tilt.py`, `[survey_tilt.<group>]`).
   Professor/Widow surveys sit up to ~1 m too high and unevenly. After ODM each
   slope gets its own fit (one height or a tilt) through bare rock, and on Professor
-  treetops, and its snow height is made from the corrected copy. A slope with too
-  little rock, or a fit that misses its control, is delivered as measured; the
+  treetops, and its snow height is made from the corrected copy. A fit outside
+  its limits is still used and marked `uncertain` (Ron, 2026-12-30: correct every
+  survey); a slope with too little rock is delivered as measured. The
   record (READY body and group record `survey_tilt`) says which and why. A failure
   never stops a delivery. The DSM in S3 stays as measured. `deliver --no-tilt`
   leaves it out. **Two surveys are only comparable when both are corrected or

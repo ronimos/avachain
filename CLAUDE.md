@@ -648,7 +648,10 @@ loss between two surveys scour. The offset is not uniform (0.66-1.20 m within
 100 m) and the Professor sites are all on the southwest edge.
 The **height correction** (`survey_tilt.py`, `[survey_tilt.<group>]`, Ron 2026-12-28)
 lowers a Professor/Widow survey by a fit through bare rock (and Professor treetops)
-before it is differenced, per slope, and only where it passes its own checks; the
+before it is differenced, per slope. Every survey with enough rock is corrected (Ron
+2026-12-30); a fit outside its limits is used and marked `uncertain`. It must go live
+together with a season rebuild on corrected surveys. The **survey grade**
+(`survey_grade.py`) is report only: nothing reads it, a `REJECT` is still used. The
 READY body's `survey_tilt` says what was done. Before calling a loss between two
 surveys scour, check that both or neither were corrected.
 The GCP finder runs after ODM in **record-only** mode (`[gcp_check.<group>]`):

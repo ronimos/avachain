@@ -186,3 +186,9 @@ def test_a_correction_made_from_another_dsm_is_not_used(tmp_path, alerts, monkey
     monkeypatch.setattr(sp, "deliver", swapped)
     assert sp.run_group(cfg, "261129_profwidow") == 0
     assert seen and not any("survey_tilt" in s for s in seen)
+
+
+def test_every_survey_with_enough_rock_is_corrected_and_a_poor_fit_says_so():
+    ok, poor = {"correct": True}, {"correct": False, "reason": "trees east off"}
+    assert st.always(ok, 1) == ok and st.always(poor, 1) == {**poor, "correct": True, "uncertain": "trees east off"}
+    assert st.always(poor, None) == poor                                # too little rock: as measured

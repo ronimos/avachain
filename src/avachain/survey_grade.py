@@ -90,7 +90,7 @@ def _band(value: float, limits) -> str:
 
 
 def grade(surf: dict, rock_dz_m: Optional[float] = None, change_vs_station_m: Optional[float] = None,
-          height_corrected: bool = False) -> dict:
+          height_corrected: bool = False, height_uncertain: Optional[str] = None) -> dict:
     """The grade and one entry per measure. A measure with no reading is left out and named."""
     if "lumpy_frac" not in surf:
         return {"grade": None, "measures": {}, "missing": ["lumpy", "below"], **surf,
@@ -113,8 +113,12 @@ def grade(surf: dict, rock_dz_m: Optional[float] = None, change_vs_station_m: Op
         g = _band(abs(rock_dz_m), HEIGHT_M)
         if g == "REJECT" and not height_corrected:
             g = "REVIEW"
-        add("height", rock_dz_m, g, f"bare rock reads {rock_dz_m:+.2f} m"
-            + (" after correction" if height_corrected else ": the height needs correcting"))
+        text = (f"height corrected; the correction misses rock it was not fitted to by {rock_dz_m:.2f} m"
+                if height_corrected else f"bare rock reads {rock_dz_m:+.2f} m: the height needs correcting")
+        if height_uncertain:
+            g = max(g, "REVIEW", key=GRADES.index)
+            text += f"; uncertain: {height_uncertain}"
+        add("height", rock_dz_m, g, text)
     if change_vs_station_m is None:
         missing.append("change")
     else:
@@ -126,11 +130,16 @@ def grade(surf: dict, rock_dz_m: Optional[float] = None, change_vs_station_m: Op
 
 
 def for_survey(cfg, survey: Path, rocks: Optional[dict] = None, pair: Optional[dict] = None,
-               name: Optional[str] = None) -> dict:
-    """`rocks` is rock_check's record, `pair` survey_check's; either may be missing."""
-    dz = (((rocks or {}).get("slopes") or {}).get(name or "") or {}).get("dz_m")
+               name: Optional[str] = None, tilt: Optional[dict] = None) -> dict:
+    """`rocks` is rock_check's record, `pair` survey_check's, `tilt` survey_tilt's for this slope;
+    any may be missing. For a corrected survey the height reading is the fit's miss on rock it did
+    not see: rock_check reads the DSM as measured, and the fit's own residual is ~0 by design."""
+    dz, done = (((rocks or {}).get("slopes") or {}).get(name or "") or {}).get("dz_m"), False
+    if (tilt or {}).get("dsm"):
+        dz, done = tilt["unseen_rock_m"][tilt["model"].replace(" ", "_")], True
     return {"mode": "report_only", **grade(measure(survey, cfg.start_zone_kml), dz,
-                                           (pair or {}).get("median_vs_station_m"))}
+                                           (pair or {}).get("median_vs_station_m"), done,
+                                           tilt.get("uncertain") if done else None)}
 
 
 def report(rec: dict) -> str:
@@ -166,7 +175,8 @@ def main(argv=None) -> int:
     out = {}
     for s in surveys:
         r = _ready_record(Path(s)) or {}
-        rec = for_survey(cfg, s, r.get("rock_check"), (r.get("survey_check") or {}).get("pair"), r.get("path"))
+        rec = for_survey(cfg, s, r.get("rock_check"), (r.get("survey_check") or {}).get("pair"), r.get("path"),
+                         r.get("survey_tilt"))
         out[Path(s).name] = rec
         print(f"{Path(s).name}: {report(rec)}", flush=True)
     if a.json:
