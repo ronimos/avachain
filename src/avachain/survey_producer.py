@@ -842,6 +842,29 @@ def run_rock_check(cfg, g: dict, qa: dict, work: Path, fs: Optional[dict],
         return {"error": f"{type(e).__name__}: {e}"}
 
 
+# --------- Survey grade (survey_grade.py; report only) ---------
+
+def run_survey_grade(cfg, name: str, sc, staged: Path, date: dt.date, chk: dict, rocks: Optional[dict],
+                     dry_run: bool = False) -> dict:
+    """GOOD / REVIEW / REJECT for one slope's survey. Mails anything but GOOD. It never holds a
+    survey, and a failure here never stops a delivery."""
+    try:
+        import survey_grade
+        rec = survey_grade.for_survey(sc, staged, rocks, chk.get("pair"), name)
+        text = survey_grade.report(rec)
+        print(f"{name}: {text}", flush=True)
+        if rec["grade"] != "GOOD" and not dry_run:
+            _alert(cfg, cfg["slopes"][name]["site"],
+                   f"{name} survey {date}: quality {rec['grade'] or 'not graded'}",
+                   f"{text}\n\nReport only: the survey was delivered and the model uses it as it is. "
+                   f"To keep a bad one out, mark it FAILED before its run starts, or rebuild from the "
+                   f"previous survey after it.\n")
+        return rec
+    except Exception as e:
+        print(f"{name}: survey grade failed: {type(e).__name__}: {e}", flush=True)
+        return {"error": f"{type(e).__name__}: {e}"}
+
+
 # --------- Deliver ---------
 
 def dsm_checks_failed(qa: dict, frame_shift: Optional[dict] = None) -> list:
@@ -1186,6 +1209,8 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
         src_copy = {"dsm": str(src_dir / Path(dsm).name), "dsm_sha256": sha256(src_dir / Path(dsm).name),
                     "qa_json": str(src_dir / Path(qa_path).name)}
 
+    grades = {name: run_survey_grade(cfg, name, sc, staged, date, chk, rocks, dry_run)
+              for name, sc, staged, _, chk in plan}
     for name, sc, staged, stats, chk in plan:
         final = sc.survey_dir / staged.name
         ready = final.with_suffix(".READY")
@@ -1203,6 +1228,7 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
             "rock_check": rocks,
             "survey_tilt": tilt if "error" in (tilt or {}) else (tilt or {}).get(name),
             "snow_height": stats, "survey_check": chk,
+            "survey_grade": grades[name],
             "tif_sha256": sha256(staged),
         }
         if dry_run:
@@ -1241,6 +1267,7 @@ def deliver(cfg, date: dt.date, group: str, dsm: Optional[Path], qa_path: Path, 
             g["rock_check"] = rocks
         if tilt is not None:
             g["survey_tilt"] = tilt
+        g["survey_grade"] = grades
         write_group(cfg, gid, g)
         upload_after_delivery(cfg, date, group, dsm, flights)
     return 0

@@ -158,6 +158,14 @@ data/surveys/snow_height/<path>/YYMMDD_<path>_snowHeight.{tif,READY}   → §2.1
   leaves it out. **Two surveys are only comparable when both are corrected or
   neither is**: a corrected survey after an uncorrected one reads the old error as
   snow loss.
+- **Survey grade** (Ron, 2026-12-30; `survey_grade.py`). REPORT ONLY: `GOOD`,
+  `REVIEW` or `REJECT` per slope, from the start zone's lumpy and below-ground
+  shares, the bare-rock height and the change against the station. The worst
+  measure sets it; the limits and where they come from are in the module's
+  docstring. It goes in the READY body (`survey_grade`), the group record and the
+  log, and anything but `GOOD` is mailed. Nothing reads it: a `REJECT` survey is
+  still delivered and used. By hand, for every survey of a slope:
+  `survey_grade.py --toml slopes/Widow/slope_config.toml`.
 - **Cleanup.** Photos and ODM intermediates are deleted 7 days after the chain
   marks every path's survey `DONE` (S3 keeps the photos; the DSM, orthophoto,
   QA and deliveries stay).
