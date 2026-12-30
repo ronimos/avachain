@@ -585,7 +585,8 @@ REPORT_TEMPLATE = """<!DOCTYPE html>
 <tr><td>Path</td><td>{{ project }}{% if subtitle %}, {{ subtitle }}{% endif %}</td></tr>
 <tr><td>Issued</td><td>{{ issued }}</td></tr>
 <tr><td>Forecast date</td><td>{{ cycle_date }}</td></tr>
-<tr><td>{{ snow_line[0] }}</td><td>{{ snow_line[1] }}</td></tr>
+{% if latest_survey %}<tr><td>Most recent survey</td><td>{{ latest_survey }}</td></tr>
+{% endif %}<tr><td>{{ snow_line[0] }}</td><td>{{ snow_line[1] }}</td></tr>
 {% for hz in horizons %}<tr><td>{{ hz.name }}</td><td>valid {{ hz.valid }}</td></tr>{% endfor %}
 </table></div>
 
@@ -966,6 +967,7 @@ def build_report(cycle_dir, manifest, horizons, dpi=120):
         snow_line=box['snow_line'],
         project=manifest.get('display', {}).get('project_name', manifest['path']),
         subtitle=manifest.get('display', {}).get('subtitle', ''),
+        latest_survey=manifest.get('display', {}).get('latest_survey'),
         cycle_date=f"{manifest['cycle_date'][:4]}-{manifest['cycle_date'][4:6]}-{manifest['cycle_date'][6:]}",
         issued=manifest.get('issued', '').replace('T', ' '),
         survey_date=(manifest.get('survey') or {}).get('date'),
@@ -1245,7 +1247,8 @@ NO_RELEASE_TEMPLATE = """<!DOCTYPE html>
 <tr><td>Path</td><td>{{ project }}{% if subtitle %}, {{ subtitle }}{% endif %}</td></tr>
 <tr><td>Issued</td><td>{{ issued }}</td></tr>
 <tr><td>Forecast date</td><td>{{ cycle_date }}</td></tr>
-</table></div>
+{% if latest_survey %}<tr><td>Most recent survey</td><td>{{ latest_survey }}</td></tr>
+{% endif %}</table></div>
 
 <h2>No release scenarios</h2>
 <p>The release model produced no avalanche release for any forecast day, so no
@@ -1282,6 +1285,7 @@ def build_no_release_report(cycle_dir, manifest):
         css=CSS, days=days, caveats=cycle_caveats(manifest),
         project=manifest.get('display', {}).get('project_name', manifest['path']),
         subtitle=manifest.get('display', {}).get('subtitle', ''),
+        latest_survey=manifest.get('display', {}).get('latest_survey'),
         cycle_date=f"{cd[:4]}-{cd[4:6]}-{cd[6:]}",
         issued=manifest.get('issued', '').replace('T', ' '),
         version=manifest.get('pipeline_version', PIPELINE_VERSION),

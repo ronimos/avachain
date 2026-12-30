@@ -234,6 +234,21 @@ class TestForcedShotReason(unittest.TestCase):
         self.assertIn('cluster 2568: the release held too little snow', r)
 
 
+
+class SurveyDate(unittest.TestCase):
+
+    def _page(self, display):
+        d = Path(tempfile.mkdtemp())
+        cp.build_no_release_report(d, {'path': 'P', 'cycle_date': '20261230', 'horizons': {}, 'display': display})
+        return (d / 'report.html').read_text()
+
+    def test_header_shows_the_most_recent_survey(self):
+        self.assertIn('<td>Most recent survey</td><td>2026-12-26</td>', self._page({'latest_survey': '2026-12-26'}))
+
+    def test_no_row_without_a_survey(self):
+        self.assertNotIn('Most recent survey', self._page({}))
+
+
 if __name__ == '__main__':
     unittest.main()
 

@@ -152,9 +152,10 @@ def prepare_tree(rc: dict, sets: dict, cycle_date: str) -> Path:
             shutil.rmtree(link)
         elif link.exists():
             link.unlink()
-        if name == "paths" and (rc.get("shots") or rc.get("caveats")):
+        if name == "paths" and (rc.get("shots") or rc.get("caveats") or rc.get("latest_survey")):
             _write_path_profile(rc["path_profile"], link, shots=bool(rc.get("shots")),
-                                caveats=rc.get("caveats"))
+                                caveats=rc.get("caveats"),
+                                latest_survey=rc.get("latest_survey"))
         else:
             link.symlink_to(RUNOUT / "config" / name)
     day = work / "scen" / rc["path_profile"] / cycle_date.replace("-", "")
@@ -395,10 +396,22 @@ def merge_view(set_dir: Path, view: Path, near: tuple | None = None) -> None:
         indent=2))
 
 
+def latest_survey_date(cfg: ProjectConfig, cycle_date: str) -> str | None:
+    """Date of the newest survey the snowpack uses, on or before the cycle date.
+
+    From discover_surveys, the pipeline's own list, so a FAILED or held survey
+    and last season's rasters never count. None when there is no survey yet."""
+    from pipeline_io import discover_surveys
+    days = [d.isoformat() for d, _ in discover_surveys(cfg)]
+    return max((d for d in days if d <= cycle_date), default=None)
+
+
 def _write_path_profile(path_profile: str, paths_dir: Path, shots: bool = True,
-                        caveats: list | None = None) -> None:
+                        caveats: list | None = None,
+                        latest_survey: str | None = None) -> None:
     """The path profile as the run's only one: relabelled for the shot run,
-    and with this cycle's own caveats (a station outage) first."""
+    with this cycle's own caveats (a station outage) first, and with the date
+    of the most recent survey for the report's header."""
     import yaml
     data = yaml.safe_load((RUNOUT / "config" / "paths" / f"{path_profile}.yaml").read_text())
     display = dict(data.get("display") or {})
@@ -406,6 +419,8 @@ def _write_path_profile(path_profile: str, paths_dir: Path, shots: bool = True,
         display["project_name"] = (display.get("project_name") or path_profile) + SHOT_DISPLAY_SUFFIX
     display["caveats"] = (list(caveats or []) + ([SHOT_CAVEAT] if shots else [])
                           + list(display.get("caveats") or []))
+    if latest_survey:
+        display["latest_survey"] = latest_survey
     data["display"] = display
     paths_dir.mkdir()
     (paths_dir / f"{path_profile}.yaml").write_text(
@@ -577,6 +592,12 @@ def main(argv=None) -> int:
     if note:
         rc["caveats"] = [note]
         print(f"Report caveat: {note}")
+
+    # Shown in the report's header (Ron, 2026-12-30). Never stops a runout.
+    try:
+        rc["latest_survey"] = latest_survey_date(cfg, args.snapshot_date)
+    except Exception as e:
+        print(f"WARNING: most recent survey date not available: {e}")
 
     trees = []          # (name, settings, sets, config dir)
     for name, r, run_sets in (("model", rc, sets), ("shots", shot_settings(rc), shot_sets)):
