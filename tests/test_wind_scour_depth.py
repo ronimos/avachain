@@ -137,3 +137,27 @@ def test_no_label_in_a_contaminated_window_unchanged(slope):
 def test_no_survey_grid_cuts_nothing(slope, label):
     (slope.resampled_dir / "hs_2026-12-26.npy").unlink()
     assert _run(slope, label) == {}
+
+
+@pytest.mark.parametrize("earlier_run", [False, True])
+def test_a_reinit_that_cuts_nothing_still_writes_its_stats(slope, earlier_run):
+    """Professor 2026-12-12 on a copy (2026-12-31): the survey was left out, no
+    cluster had a survey HS, nothing was cut and no stats were written, so the
+    survey cycle stopped with FileNotFoundError in check_scour_held. The empty
+    list also replaces stats an earlier run left for the same date."""
+    import snowpack_cycle as sc
+    stats = slope.analysis_dir / "reinit_stats_2026-12-24.json"
+    if earlier_run:
+        stats.write_text(json.dumps([{"cid": 1, "hs_after_m": 0.5}]))
+    (slope.resampled_dir / "hs_2026-12-26.npy").unlink()
+    assert _run(slope, "wind_scour") == {}
+    ev = sc.Event(pd.Timestamp(EVENT), "2026-12-19__2026-12-26", None)
+    assert sc.check_scour_held(slope, ev) == {"clusters": 0, "max_deposition_m": 0.0}
+    assert sc._scoured_cids(slope, [ev]) == set()
+
+
+def test_a_reinit_that_never_ran_is_still_an_error(slope):
+    import snowpack_cycle as sc
+    ev = sc.Event(pd.Timestamp(EVENT), "2026-12-19__2026-12-26", None)
+    with pytest.raises(FileNotFoundError):
+        sc.check_scour_held(slope, ev)

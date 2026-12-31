@@ -927,7 +927,10 @@ def run_reinit(cfg,
                 s['residual_m']  = v['residual_m']
                 s['validation_flag'] = v['flag']
 
-    if stats and not dry_run:
+    # Written even when nothing was cut: the survey cycle reads this file for every
+    # event (snowpack_cycle.check_scour_held, _scoured_cids), and an old file for
+    # the same date would pass for this run's scour.
+    if not dry_run:
         stats_path = cfg.analysis_dir / f"reinit_stats_{event_date}.json"
         with open(str(stats_path), 'w') as f:
             json.dump(stats, f, indent=2)
